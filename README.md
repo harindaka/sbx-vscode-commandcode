@@ -35,6 +35,19 @@ the published artifact, pass the directory in place of the registry reference:
 sbx run -d --name command-code-agent /path/to/this/kit "$PWD"
 ```
 
+The kit defaults to the shell base image, which has no Docker daemon. To create
+the sandbox with an isolated Docker Engine instead, pass the `baseImage` kit
+argument:
+
+```sh
+sbx run -d --name command-code-agent \
+  ghcr.io/harindaka/sbx-vscode-commandcode:0.1.3 "$PWD" \
+  --kit-arg baseImage=docker.io/sbx/shell-docker-image:latest
+```
+
+`./vsccc.sh up --docker-base` exposes the same switch; it applies only when the
+script creates a new sandbox.
+
 The workspace is mounted at the same absolute path inside the sandbox. For
 example, if you ran the command from `/home/you/src/my-project`, the sandbox
 sees it at `/home/you/src/my-project`.
@@ -186,13 +199,15 @@ VSCCC_KIT="$PWD" ./vsccc.sh up my-sandbox
 - The VS Code Server is not baked into the kit. Remote - SSH downloads the
   version matching your desktop client on the first connection, so it is always
   current; the kit's allow list covers the download hosts.
-- The base image is `docker.io/sbx/shell-image:latest` (maintained, Ubuntu,
-  rebuilt nightly). It ships the Docker CLI but no engine, so `docker` has no
-  daemon to talk to. Set `sandbox.image` to
-  `docker.io/sbx/shell-docker-image:latest` for an isolated Docker Engine.
-  That engine is not your host's: it cannot see host images, containers, or the
-  host daemon, and image pulls need `registry-1.docker.io`, `auth.docker.io`,
-  and `production.cloudflare.docker.com` added to `permissions.network.allow`.
+- The base image defaults to `docker.io/sbx/shell-image:latest` (maintained,
+  Ubuntu, rebuilt nightly). It ships the Docker CLI but no engine, so `docker`
+  has no daemon to talk to. Create the sandbox with
+  `--kit-arg baseImage=docker.io/sbx/shell-docker-image:latest` (or
+  `./vsccc.sh up --docker-base`) for an isolated Docker Engine. That engine
+  is not your host's: it cannot see host images, containers, or the host daemon.
+  The Docker Hub hosts it needs for pulls are already in
+  `permissions.network.allow`. Both switches need a kit built from this spec —
+  republish, or use `VSCCC_KIT="$PWD"`.
 - This kit installs the VS Code extension only. If you also want the `cmd` CLI
   in the integrated terminal, add this to `setup.install`:
 

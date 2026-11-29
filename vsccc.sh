@@ -2,7 +2,7 @@
 # Start, stop, or remove a sandbox from this kit for the current directory.
 #
 # Usage:
-#   ./vsccc.sh up [NAME] [WORKSPACE]
+#   ./vsccc.sh up [--docker-base] [NAME] [WORKSPACE]
 #   ./vsccc.sh down [NAME]
 #   ./vsccc.sh rm [NAME]
 #   ./vsccc.sh ls
@@ -13,16 +13,28 @@
 # Defaults: NAME=command-code-agent, WORKSPACE=$PWD,
 #           KIT=ghcr.io/harindaka/sbx-vscode-commandcode:0.1.3
 # Override the kit with VSCCC_KIT (absolute path to a local kit, or another ref).
+# Pass --docker-base to 'up' to create the sandbox on the shell-docker base
+# image (docker.io/sbx/shell-docker-image) instead of the default shell image.
+# The base is fixed at creation, so it only applies to a new sandbox.
 set -euo pipefail
 
 kit_ref="${VSCCC_KIT:-ghcr.io/harindaka/sbx-vscode-commandcode:0.1.3}"
 default_name="command-code-agent"
 fallback_folder="/home/agent/workspace"
+shell_docker_image="docker.io/sbx/shell-docker-image:latest"
 
-cmd="${1:-}"
-shift || true
-name="${1:-$default_name}"
-workspace="${2:-$PWD}"
+docker_base=0
+positional=()
+for arg in "$@"; do
+    case "$arg" in
+        --docker-base) docker_base=1 ;;
+        *) positional+=("$arg") ;;
+    esac
+done
+
+cmd="${positional[0]:-}"
+name="${positional[1]:-$default_name}"
+workspace="${positional[2]:-$PWD}"
 
 exists() {
     sbx ls -q | grep -qxF "$name"
@@ -48,13 +60,21 @@ case "$cmd" in
     up)
         workspace="$(cd "$workspace" && pwd)"
         if exists; then
+            if [ "$docker_base" = 1 ]; then
+                echo "vsccc.sh: '$name' already exists; its base image stays as created" >&2
+                echo "vsccc.sh: remove it with './vsccc.sh rm $name' to switch bases" >&2
+            fi
             echo "vsccc.sh: starting sandbox '$name' (workspace stays as created)"
             sbx run -d --name "$name"
             folder="$(sandbox_folder "$name")"
             folder="${folder:-$fallback_folder}"
         else
             echo "vsccc.sh: creating sandbox '$name' for $workspace"
-            sbx run -d --name "$name" "$kit_ref" "$workspace"
+            kit_args=()
+            if [ "$docker_base" = 1 ]; then
+                kit_args+=(--kit-arg "baseImage=$shell_docker_image")
+            fi
+            sbx run -d --name "$name" "$kit_ref" "$workspace" ${kit_args[@]+"${kit_args[@]}"}
             folder="$workspace"
         fi
         open_vscode "$name" "$folder"

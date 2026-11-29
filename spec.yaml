@@ -11,6 +11,9 @@ args:
   commandcodeVersion:
     default: "latest"
     description: Command Code VS Code extension version to preinstall, or "latest"
+  baseImage:
+    default: "docker.io/sbx/shell-image:latest"
+    description: Base image; use docker.io/sbx/shell-docker-image:latest for an isolated Docker Engine
 
 permissions:
   network:
@@ -19,6 +22,11 @@ permissions:
       - archive.ubuntu.com
       - security.ubuntu.com
       - ports.ubuntu.com
+
+      # Docker Hub, for image pulls when the shell-docker base is selected.
+      - registry-1.docker.io
+      - auth.docker.io
+      - production.cloudflare.docker.com
 
       # VS Code Server download on the first Remote - SSH connection.
       - update.code.visualstudio.com
@@ -39,7 +47,7 @@ permissions:
       - api.commandcode.ai
 
 sandbox:
-  image: docker.io/sbx/shell-image:latest
+  image: "${{ kit.args.baseImage }}"
   entrypoint: ["/bin/bash"]
 
 setup:
