@@ -53,7 +53,8 @@ open_vscode() {
         echo "vsccc.sh: in VS Code, run 'Shell Command: Install code command in PATH'" >&2
         exit 2
     fi
-    exec code --remote "ssh-remote+$host" "$folder"
+    # sbx setup ssh only configures Host *.sbx, so the sandbox name needs the suffix.
+    exec code --remote "ssh-remote+${host}.sbx" "$folder"
 }
 
 case "$cmd" in

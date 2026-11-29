@@ -87,7 +87,7 @@ running it again just reconnects:
 That runs the equivalent of:
 
 ```sh
-code --remote "ssh-remote+command-code-agent" /home/you/src/my-project
+code --remote "ssh-remote+command-code-agent.sbx" /home/you/src/my-project
 ```
 
 The folder is the host path mounted into the sandbox, so VS Code opens the real
@@ -175,7 +175,16 @@ the Marketplace, stages only `spec.yaml`, `README.md`, and `LICENSE` into
 `dist/` (`sbx kit push` archives every file in the directory, including `.git/`,
 so it must never run from the repo root), pins the extension version in the
 staged spec, bumps `VERSION`, updates the reference in `vsccc.sh` and this
-README, commits, pushes the kit, then tags and pushes `vX.Y.Z`.
+README, commits, pushes the kit, then tags and pushes `vX.Y.Z`, and finally
+creates a GitHub release for that tag with `vsccc.sh` attached. Users can grab
+the script straight from the release:
+
+```sh
+curl -fsSL -o vsccc.sh \
+  https://github.com/harindaka/sbx-vscode-commandcode/releases/latest/download/vsccc.sh
+chmod +x vsccc.sh
+./vsccc.sh up
+```
 
 It needs a clean working tree (apart from `VERSION` and `publish.sh`, which it
 manages) and registry credentials. If it cannot find GHCR credentials in the
@@ -185,6 +194,16 @@ you can also log in ahead of time with `docker login ghcr.io`, `sbx login`, or
 `KIT_SIGN=1` for keyless Sigstore signing. Make the GHCR package public in its
 settings if others should pull it without credentials. Every push also attaches
 SLSA provenance.
+
+The GitHub release needs a token with `Contents: write` for this repo. Set
+`GH_TOKEN` or `GITHUB_TOKEN`; otherwise `publish.sh` reads one from the git
+credential helper for `github.com`. Creating the release requires `jq` on
+`PATH`. Skip it with `SKIP_RELEASE=1`, or recreate it for an already published
+tag without re-pushing the kit:
+
+```sh
+RELEASE_ONLY=v0.1.4 ./publish.sh
+```
 
 Manual equivalent:
 

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Publish this kit to an OCI registry with an automatic version bump.
+# Publish this kit to an OCI registry with an automatic version bump, then
+# create a GitHub release for the tag with vsccc.sh attached so users can
+# download the helper without cloning the repo.
 #
 # Usage:
 #   ./publish.sh [patch|minor|major|X.Y.Z]
@@ -9,6 +11,13 @@
 #                 (default: ghcr.io/harindaka/sbx-vscode-commandcode)
 #   KIT_SIGN=1    Sign the pushed kit keylessly
 #   DRY_RUN=1     Print the release plan and exit without changing anything
+#   GH_TOKEN / GITHUB_TOKEN
+#                 GitHub token for the release; defaults to the git credential
+#                 helper for github.com (needs "Contents: write")
+#   SKIP_RELEASE=1
+#                 Publish the kit and tag without creating a GitHub release
+#   RELEASE_ONLY=vX.Y.Z
+#                 Only (re)create the GitHub release for an existing tag
 #
 # Requires a clean working tree, sbx login (or registry credentials), and a
 # pushed/committed VERSION file.
@@ -16,16 +25,23 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Publish this kit to an OCI registry with an automatic version bump.
+Publish this kit to an OCI registry with an automatic version bump, then create
+a GitHub release for the tag with vsccc.sh attached.
 
 Usage:
   ./publish.sh [patch|minor|major|X.Y.Z]
 
 Environment:
-  KIT_IMAGE     Registry reference without the tag
-                (default: ghcr.io/harindaka/sbx-vscode-commandcode)
-  KIT_SIGN=1    Sign the pushed kit keylessly
-  DRY_RUN=1     Print the release plan and exit without changing anything
+  KIT_IMAGE       Registry reference without the tag
+                  (default: ghcr.io/harindaka/sbx-vscode-commandcode)
+  KIT_SIGN=1      Sign the pushed kit keylessly
+  DRY_RUN=1       Print the release plan and exit without changing anything
+  GH_TOKEN,
+  GITHUB_TOKEN    GitHub token for the release; defaults to the git credential
+                  helper for github.com (needs "Contents: write")
+  SKIP_RELEASE=1  Publish the kit and tag without creating a GitHub release
+  RELEASE_ONLY    Only (re)create the GitHub release for an existing tag,
+                  e.g. RELEASE_ONLY=v0.1.4 ./publish.sh
 EOF
 }
 
@@ -81,6 +97,122 @@ ensure_registry_login() {
     docker login "$host"
 }
 
+github_repo() {
+    local url repo
+    url="$(git remote get-url origin 2>/dev/null)" || return 1
+    case "$url" in
+        https://github.com/*|git@github.com:*) ;;
+        *) return 1 ;;
+    esac
+    repo="$(printf '%s\n' "$url" | sed -E 's#^.*github\.com[:/]##; s#\.git$##; s#/$##')"
+    case "$repo" in
+        */*/*|/*|'') return 1 ;;
+        */*) printf '%s\n' "$repo" ;;
+        *) return 1 ;;
+    esac
+}
+
+github_token() {
+    local token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+    if [ -z "$token" ]; then
+        token="$(printf 'protocol=https\nhost=github.com\n\n' \
+            | git credential fill 2>/dev/null \
+            | sed -n 's/^password=//p')"
+    fi
+    printf '%s\n' "$token"
+}
+
+github_api() {
+    local method="$1" path="$2" token="$3" body="${4:-}"
+    local args=(-sS -X "$method"
+        -H "Authorization: Bearer $token"
+        -H 'Accept: application/vnd.github+json'
+        -H 'X-GitHub-Api-Version: 2022-11-28')
+    if [ -n "$body" ]; then
+        args+=(-H 'Content-Type: application/json' --data "$body")
+    fi
+    curl "${args[@]}" "https://api.github.com${path}"
+}
+
+# Create the GitHub release for a tag and attach vsccc.sh, so users can
+# download and run the helper without cloning the repo. Idempotent: an existing
+# release is reused and a previously attached vsccc.sh is replaced.
+create_release() {
+    local tag="$1" ref="$2" repo token notes existing id body created asset
+    local asset_name="vsccc.sh"
+    repo="$(github_repo)" || {
+        echo "publish.sh: cannot derive a GitHub repo from the origin remote" >&2
+        return 1
+    }
+    token="$(github_token)"
+    if [ -z "$token" ]; then
+        echo "publish.sh: no GitHub token; set GH_TOKEN/GITHUB_TOKEN or log in so the git credential helper can supply one" >&2
+        return 1
+    fi
+    command -v jq >/dev/null 2>&1 || {
+        echo "publish.sh: creating the GitHub release needs jq on PATH" >&2
+        return 1
+    }
+
+    notes="$(cat <<EOF
+Sandbox kit: \`$ref\`
+
+## Quick start
+
+Download \`vsccc.sh\` from this release and run it from the project you want to
+open in VS Code:
+
+\`\`\`sh
+chmod +x vsccc.sh
+./vsccc.sh up
+\`\`\`
+
+It creates the sandbox from \`$ref\`, mounts the current directory, and connects
+VS Code Desktop via Remote - SSH. See the kit README for prerequisites
+(\`sbx login\`, \`sbx setup ssh\`, the \`code\` CLI, and the kit source allowlist).
+EOF
+)"
+
+    existing="$(github_api GET "/repos/$repo/releases/tags/$tag" "$token" 2>/dev/null || true)"
+    if printf '%s' "$existing" | jq -e '.id' >/dev/null 2>&1; then
+        id="$(printf '%s' "$existing" | jq -r '.id')"
+        printf 'publish.sh: GitHub release %s already exists\n' "$tag"
+    else
+        body="$(jq -n \
+            --arg tag "$tag" \
+            --arg name "$tag" \
+            --arg notes "$notes" \
+            '{tag_name: $tag, name: $name, body: $notes, draft: false, prerelease: false}')"
+        created="$(github_api POST "/repos/$repo/releases" "$token" "$body")" || {
+            echo "publish.sh: could not create the GitHub release for $tag" >&2
+            return 1
+        }
+        id="$(printf '%s' "$created" | jq -r '.id')"
+        [ -n "$id" ] && [ "$id" != "null" ] || {
+            echo "publish.sh: GitHub release response did not include an id" >&2
+            return 1
+        }
+        printf 'publish.sh: created GitHub release %s\n' "$tag"
+    fi
+
+    asset="$(github_api GET "/repos/$repo/releases/$id/assets" "$token" \
+        | jq -r --arg n "$asset_name" '.[] | select(.name == $n) | .id' | head -1)"
+    if [ -n "$asset" ]; then
+        github_api DELETE "/repos/$repo/releases/assets/$asset" "$token" >/dev/null
+    fi
+    curl -fsS -X POST \
+        -H "Authorization: Bearer $token" \
+        -H 'Accept: application/vnd.github+json' \
+        -H 'Content-Type: text/plain' \
+        --data-binary "@$asset_name" \
+        "https://uploads.github.com/repos/$repo/releases/$id/assets?name=$asset_name" >/dev/null || {
+        echo "publish.sh: could not attach $asset_name to the GitHub release" >&2
+        return 1
+    }
+    printf 'publish.sh: attached %s to https://github.com/%s/releases/tag/%s\n' \
+        "$asset_name" "$repo" "$tag"
+}
+
 image="${KIT_IMAGE:-ghcr.io/harindaka/sbx-vscode-commandcode}"
 bump_arg="${1:-patch}"
 dry_run="${DRY_RUN:-0}"
@@ -102,6 +234,26 @@ git rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
     echo "publish.sh: not a git repository" >&2
     exit 2
 }
+
+# Recreate just the GitHub release for an already published tag.
+release_only="${RELEASE_ONLY:-}"
+if [ -n "$release_only" ]; then
+    [[ "$release_only" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+        echo "publish.sh: RELEASE_ONLY must be a tag like vX.Y.Z" >&2
+        exit 2
+    }
+    git rev-parse -q --verify "refs/tags/$release_only" >/dev/null || {
+        echo "publish.sh: tag $release_only does not exist" >&2
+        exit 1
+    }
+    if [ "$dry_run" = "1" ]; then
+        printf 'publish.sh: dry run (release only)\n  repo:     %s\n  tag:      %s\n  asset:    vsccc.sh\n' \
+            "$(github_repo || echo '<unknown>')" "$release_only"
+        exit 0
+    fi
+    create_release "$release_only" "$image:${release_only#v}"
+    exit 0
+fi
 
 # Allow the release-managed files to be dirty; everything else must be committed.
 dirty="$(git status --porcelain --untracked-files=all \
@@ -164,8 +316,10 @@ extension_version="$(resolve_latest_extension)" || {
 }
 
 if [ "$dry_run" = "1" ]; then
-    printf 'publish.sh: dry run\n  version:   %s -> %s\n  artifact:  %s\n  tag:       %s\n  extension: %s (latest)\n' \
-        "$current" "$new" "$ref" "$tag" "$extension_version"
+    printf 'publish.sh: dry run\n  version:   %s -> %s\n  artifact:  %s\n  tag:       %s\n  extension: %s (latest)\n  release:   %s %s\n' \
+        "$current" "$new" "$ref" "$tag" "$extension_version" \
+        "$(github_repo || echo '<unknown>')" \
+        "$([ "${SKIP_RELEASE:-0}" = "1" ] && echo skipped || echo "with vsccc.sh")"
     exit 0
 fi
 
@@ -244,3 +398,11 @@ git push origin HEAD
 git push origin "$tag"
 
 echo "publish.sh: published $ref and pushed $tag"
+
+if [ "${SKIP_RELEASE:-0}" = "1" ]; then
+    echo "publish.sh: SKIP_RELEASE=1; not creating a GitHub release"
+elif ! create_release "$tag" "$ref"; then
+    echo "publish.sh: kit and tag are published, but the GitHub release failed." >&2
+    echo "publish.sh: retry with: RELEASE_ONLY=$tag ./publish.sh" >&2
+    exit 1
+fi
