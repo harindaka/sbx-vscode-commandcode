@@ -11,14 +11,14 @@
 # stopped, then connects VS Code Desktop with the sandbox's workspace open.
 #
 # Defaults: NAME=command-code-agent, WORKSPACE=$PWD,
-#           KIT=ghcr.io/harindaka/sbx-vscode-commandcode:0.1.3
+#           KIT=ghcr.io/harindaka/sbx-vscode-commandcode:0.1.4
 # Override the kit with VSCCC_KIT (absolute path to a local kit, or another ref).
 # Pass --docker-base to 'up' to create the sandbox on the shell-docker base
 # image (docker.io/sbx/shell-docker-image) instead of the default shell image.
 # The base is fixed at creation, so it only applies to a new sandbox.
 set -euo pipefail
 
-kit_ref="${VSCCC_KIT:-ghcr.io/harindaka/sbx-vscode-commandcode:0.1.3}"
+kit_ref="${VSCCC_KIT:-ghcr.io/harindaka/sbx-vscode-commandcode:0.1.4}"
 default_name="command-code-agent"
 fallback_folder="/home/agent/workspace"
 shell_docker_image="docker.io/sbx/shell-docker-image:latest"
