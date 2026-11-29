@@ -18,6 +18,17 @@ sandbox.
   sbx setup ssh
   ```
 
+- The kit's registry allowed as a kit source. If a run fails with a message like
+  `kit "ghcr.io/harindaka/sbx-vscode-commandcode:0.1.3" cannot be installed —
+  its source is not in your allowlist`, add GHCR to the policy once:
+
+  ```sh
+  sbx settings set kit.allowedSources '["docker.io/","ghcr.io/harindaka/"]'
+  ```
+
+  Alternatively, skip the registry and run the kit from a local checkout with
+  `VSCCC_KIT="$PWD"`.
+
 ## Create and start the sandbox
 
 From the project you want to work on:
