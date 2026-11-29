@@ -5,12 +5,17 @@ Desktop's **Remote - SSH** against a microVM. The editor UI stays on your host;
 the workspace, terminals, and the Command Code extension run inside the
 sandbox.
 
+Everything here works with plain `sbx` commands. `vsccc.sh` is an optional
+convenience wrapper around them, available from the
+[Releases page](https://github.com/harindaka/sbx-vscode-commandcode/releases);
+see [The `vsccc.sh` helper](#the-vsccsh-helper).
+
 ## Prerequisites
 
 - Docker Sandboxes (`sbx`) installed and signed in: `sbx login`
 - VS Code Desktop with the **Remote - SSH** extension
   (`ms-vscode-remote.remote-ssh`)
-- The `code` CLI on `PATH` for `vsccc.sh up` (VS Code: **Shell Command:
+- The `code` CLI on `PATH` only if you use `vsccc.sh` (VS Code: **Shell Command:
   Install 'code' command in PATH**)
 - One-time host SSH setup:
 
@@ -164,6 +169,47 @@ Authentication persists inside the sandbox across stops and restarts.
 These wrap the matching `sbx` commands (`sbx stop`, `sbx run -d --name`, and
 `sbx rm --force`).
 
+## The `vsccc.sh` helper
+
+`vsccc.sh` is an optional convenience script. It is not required — every step
+above can be done with plain `sbx` and `code` commands — but it bundles the
+common flow: create the sandbox if needed, start it if stopped, and connect VS
+Code Desktop to the mounted workspace in one command. It is idempotent, so
+re-running it just reconnects.
+
+Download it from the
+[Releases page](https://github.com/harindaka/sbx-vscode-commandcode/releases):
+each release attaches the `vsccc.sh` that matches that kit version. You can also
+grab the latest directly:
+
+```sh
+curl -fsSL -o vsccc.sh \
+  https://github.com/harindaka/sbx-vscode-commandcode/releases/latest/download/vsccc.sh
+chmod +x vsccc.sh
+```
+
+Run it from the project directory you want to open:
+
+```sh
+./vsccc.sh up
+```
+
+Usage:
+
+```sh
+./vsccc.sh up [--docker-base] [NAME] [WORKSPACE]   # create/start and connect
+./vsccc.sh down [NAME]                             # pause, keep state
+./vsccc.sh rm [NAME]                               # delete the sandbox
+./vsccc.sh ls                                      # list sandboxes
+```
+
+Defaults: `NAME=command-code-agent`, `WORKSPACE=$PWD`, and the kit reference
+matching this release. `--docker-base` creates a new sandbox on the
+isolated Docker Engine base image. Set `VSCCC_KIT` to point at a local checkout
+or a different kit tag.
+
+It needs `sbx` and the `code` CLI on `PATH` (see Prerequisites).
+
 ## Publishing the kit
 
 ```sh
@@ -176,15 +222,8 @@ the Marketplace, stages only `spec.yaml`, `README.md`, and `LICENSE` into
 so it must never run from the repo root), pins the extension version in the
 staged spec, bumps `VERSION`, updates the reference in `vsccc.sh` and this
 README, commits, pushes the kit, then tags and pushes `vX.Y.Z`, and finally
-creates a GitHub release for that tag with `vsccc.sh` attached. Users can grab
-the script straight from the release:
-
-```sh
-curl -fsSL -o vsccc.sh \
-  https://github.com/harindaka/sbx-vscode-commandcode/releases/latest/download/vsccc.sh
-chmod +x vsccc.sh
-./vsccc.sh up
-```
+creates a GitHub release for that tag with `vsccc.sh` attached (see
+[The `vsccc.sh` helper](#the-vsccsh-helper)).
 
 It needs a clean working tree (apart from `VERSION` and `publish.sh`, which it
 manages) and registry credentials. If it cannot find GHCR credentials in the
