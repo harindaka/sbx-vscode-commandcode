@@ -39,7 +39,7 @@ permissions:
       - api.commandcode.ai
 
 sandbox:
-  image: docker.io/docker/sandbox-templates:shell
+  image: docker.io/sbx/shell-image:latest
   entrypoint: ["/bin/bash"]
 
 setup:
@@ -63,7 +63,7 @@ setup:
             ln -s "$target" "$ws"
           fi
       user: "0"
-      description: Point the template workdir at the mounted workspace so VS Code opens the project
+      description: Point the template workdir at the mounted workspace so the default folder shows the project
 
   install:
     - command: |

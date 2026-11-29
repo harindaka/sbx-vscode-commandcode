@@ -5,14 +5,13 @@ Desktop's **Remote - SSH** against a microVM. The editor UI stays on your host;
 the workspace, terminals, and the Command Code extension run inside the
 sandbox.
 
-No SSH server runs inside the sandbox: `sbx` terminates SSH at its daemon and
-proxies the connection to the VM.
-
 ## Prerequisites
 
 - Docker Sandboxes (`sbx`) installed and signed in: `sbx login`
 - VS Code Desktop with the **Remote - SSH** extension
   (`ms-vscode-remote.remote-ssh`)
+- The `code` CLI on `PATH` for `vsccc.sh up` (VS Code: **Shell Command:
+  Install 'code' command in PATH**)
 - One-time host SSH setup:
 
   ```sh
@@ -41,8 +40,8 @@ example, if you ran the command from `/home/you/src/my-project`, the sandbox
 sees it at `/home/you/src/my-project`.
 
 The kit also points `/home/agent/workspace` — the base image's default
-workdir — at that path, so SSH and VS Code open the project automatically
-instead of an empty directory.
+workdir — at that path, so opening the default folder still lands in the
+project. `vsccc.sh up` opens the workspace's actual path instead.
 
 Verify the connection:
 
@@ -54,29 +53,36 @@ ssh command-code-agent.sbx
 
 `Remote - SSH: Connect to Host...` opens an empty window; it does not open a
 folder by itself. `vsccc.sh up` ensures the sandbox exists and is running, then
-connects and opens the workspace in one step. It is idempotent, so running it
-again just reconnects:
+connects and opens the sandbox's workspace in one step. It is idempotent, so
+running it again just reconnects:
 
 ```sh
 ./vsccc.sh up
 ```
 
-That runs:
+That runs the equivalent of:
 
 ```sh
-code --remote "ssh-remote+command-code-agent" /home/agent/workspace
+code --remote "ssh-remote+command-code-agent" /home/you/src/my-project
 ```
 
-Pass a sandbox name to create or reconnect to a different one:
+The folder is the host path mounted into the sandbox, so VS Code opens the real
+project location rather than the `/home/agent/workspace` alias.
+
+Pass a sandbox name to create or reconnect to a different one, and optionally a
+workspace path as the second argument (it defaults to the current directory):
 
 ```sh
-./vsccc.sh up my-sandbox
+./vsccc.sh up my-sandbox /path/to/project
 ```
+
+The workspace path only applies when the sandbox is created. Reconnecting to an
+existing sandbox keeps the workspace it was created with.
 
 Manual alternative: **Remote-SSH: Connect to Host...** →
-`command-code-agent.sbx`, then **File > Open Folder** →
-`/home/agent/workspace` (linked to your project) or the host path from the
-`WORKSPACE` column of `sbx ls`.
+`command-code-agent.sbx`, then **File > Open Folder** → the host path from the
+`WORKSPACE` column of `sbx ls` (or `/home/agent/workspace`, which the kit links
+to it).
 
 The first connection downloads the VS Code Server into the sandbox. The kit's
 network allow list covers the download and the Marketplace.
@@ -125,10 +131,14 @@ Authentication persists inside the sandbox across stops and restarts.
 ## Lifecycle
 
 ```sh
-sbx stop command-code-agent   # pause, keep installed tools and sign-in state
-sbx run -d --name command-code-agent   # start it again
-sbx rm command-code-agent     # delete the sandbox and everything in it
+./vsccc.sh down command-code-agent   # pause, keep installed tools and sign-in state
+./vsccc.sh up command-code-agent     # start it again and reconnect VS Code
+./vsccc.sh rm command-code-agent     # delete the sandbox and everything in it
+./vsccc.sh ls                        # list sandboxes
 ```
+
+These wrap the matching `sbx` commands (`sbx stop`, `sbx run -d --name`, and
+`sbx rm --force`).
 
 ## Publishing the kit
 
@@ -143,9 +153,10 @@ so it must never run from the repo root), pins the extension version in the
 staged spec, bumps `VERSION`, updates the reference in `vsccc.sh` and this
 README, commits, pushes the kit, then tags and pushes `vX.Y.Z`.
 
-It needs a clean working tree and registry credentials. If it cannot find GHCR
-credentials in the Docker config, it runs `docker login ghcr.io` for you; you can
-also log in ahead of time with `docker login ghcr.io`, `sbx login`, or
+It needs a clean working tree (apart from `VERSION` and `publish.sh`, which it
+manages) and registry credentials. If it cannot find GHCR credentials in the
+Docker config, it runs `docker login ghcr.io` when the Docker CLI is available;
+you can also log in ahead of time with `docker login ghcr.io`, `sbx login`, or
 `sbx secret set --registry ghcr.io`. Set `KIT_IMAGE` to push somewhere else and
 `KIT_SIGN=1` for keyless Sigstore signing. Make the GHCR package public in its
 settings if others should pull it without credentials. Every push also attaches
@@ -160,6 +171,9 @@ cp spec.yaml README.md LICENSE dist/
 sbx kit push dist ghcr.io/harindaka/sbx-vscode-commandcode:0.1.3
 ```
 
+This pushes the checked-in spec as-is, so the extension resolves `latest` at
+sandbox creation instead of being pinned.
+
 `vsccc.sh` uses that reference by default. Override it with `VSCCC_KIT` to try a
 local or differently tagged kit:
 
@@ -172,10 +186,13 @@ VSCCC_KIT="$PWD" ./vsccc.sh up my-sandbox
 - The VS Code Server is not baked into the kit. Remote - SSH downloads the
   version matching your desktop client on the first connection, so it is always
   current; the kit's allow list covers the download hosts.
-- The base image is `docker.io/docker/sandbox-templates:shell`; it has no
-  Docker daemon inside the sandbox. Switch to
-  `docker.io/docker/sandbox-templates:shell-docker` if the agent needs an
-  isolated Docker Engine.
+- The base image is `docker.io/sbx/shell-image:latest` (maintained, Ubuntu,
+  rebuilt nightly). It ships the Docker CLI but no engine, so `docker` has no
+  daemon to talk to. Set `sandbox.image` to
+  `docker.io/sbx/shell-docker-image:latest` for an isolated Docker Engine.
+  That engine is not your host's: it cannot see host images, containers, or the
+  host daemon, and image pulls need `registry-1.docker.io`, `auth.docker.io`,
+  and `production.cloudflare.docker.com` added to `permissions.network.allow`.
 - This kit installs the VS Code extension only. If you also want the `cmd` CLI
   in the integrated terminal, add this to `setup.install`:
 
