@@ -62,8 +62,9 @@ sbx run -d --name command-code-agent \
   --kit-arg baseImage=docker.io/sbx/shell-docker-image:latest
 ```
 
-`./vsccc.sh up --docker-base` exposes the same switch; it applies only when the
-script creates a new sandbox.
+`./vsccc.sh up --docker-base` exposes the same switch. Both the kit argument and
+the flag only apply when the sandbox is created; on an existing sandbox `up`
+fails rather than ignoring them.
 
 The workspace is mounted at the same absolute path inside the sandbox. For
 example, if you ran the command from `/home/you/src/my-project`, the sandbox
@@ -82,9 +83,9 @@ ssh command-code-agent.sbx
 ## Connect VS Code
 
 `Remote - SSH: Connect to Host...` opens an empty window; it does not open a
-folder by itself. `vsccc.sh up` ensures the sandbox exists and is running, then
-connects and opens the sandbox's workspace in one step. It is idempotent, so
-running it again just reconnects:
+folder by itself. `vsccc.sh up` starts the sandbox if it is stopped, creates it
+from the kit if it does not exist, then connects and opens the sandbox's
+workspace in one step. It is idempotent, so running it again just reconnects:
 
 ```sh
 ./vsccc.sh up
@@ -93,7 +94,8 @@ running it again just reconnects:
 That runs the equivalent of:
 
 ```sh
-code --remote "ssh-remote+command-code-agent.sbx" /home/you/src/my-project
+sbx run -d --name command-code-agent ghcr.io/harindaka/sbx-vscode-commandcode:0.1.6
+code --disable-workspace-trust --remote "ssh-remote+command-code-agent.sbx" /home/you/src/my-project
 ```
 
 The folder is the host path mounted into the sandbox, so VS Code opens the real
@@ -106,8 +108,9 @@ workspace path as the second argument (it defaults to the current directory):
 ./vsccc.sh up my-sandbox /path/to/project
 ```
 
-The workspace path only applies when the sandbox is created. Reconnecting to an
-existing sandbox keeps the workspace it was created with.
+The workspace path only applies when the sandbox is created: `up` runs from that
+directory, so a new sandbox mounts it. Reconnecting to an existing sandbox keeps
+the workspace it was created with, and it works from any directory.
 
 Manual alternative: **Remote-SSH: Connect to Host...** →
 `command-code-agent.sbx`, then **File > Open Folder** → the host path from the
@@ -225,9 +228,9 @@ These wrap the matching `sbx` commands (`sbx stop`, `sbx run -d --name`, and
 
 `vsccc.sh` is an optional convenience script. It is not required — every step
 above can be done with plain `sbx` and `code` commands — but it bundles the
-common flow: create the sandbox if needed, start it if stopped, and connect VS
-Code Desktop to the mounted workspace in one command. It is idempotent, so
-re-running it just reconnects.
+common flow into one command: `sbx run --name` creates the sandbox, attaches to
+it, or starts it when it is stopped, and then VS Code Desktop connects to the
+mounted workspace. It is idempotent, so re-running it just reconnects.
 
 Download it from the
 [Releases page](https://github.com/harindaka/sbx-vscode-commandcode/releases):
@@ -256,9 +259,10 @@ Usage:
 ```
 
 Defaults: `NAME=command-code-agent`, `WORKSPACE=$PWD`, and the kit reference
-matching this release. `--docker-base` creates a new sandbox on the
-isolated Docker Engine base image. `--local-kit PATH` runs the kit from a local
-checkout instead of the registry.
+matching this release. `--docker-base` creates the sandbox on the isolated Docker
+Engine base image. `--local-kit PATH` runs the kit from a local checkout instead
+of the registry. Both are creation-time only: if the named sandbox already
+exists, `up` fails and asks you to remove it first.
 
 It needs `sbx` and the `code` CLI on `PATH` (see Prerequisites).
 
