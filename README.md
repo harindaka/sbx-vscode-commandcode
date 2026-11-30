@@ -24,7 +24,7 @@ see [The `vsccc.sh` helper](#the-vsccsh-helper).
   ```
 
 - The kit's registry allowed as a kit source. If a run fails with a message like
-  `kit "ghcr.io/harindaka/sbx-vscode-commandcode:0.1.5" cannot be installed —
+  `kit "ghcr.io/harindaka/sbx-vscode-commandcode:0.1.6" cannot be installed —
   its source is not in your allowlist`, add GHCR to the policy once:
 
   ```sh
@@ -41,7 +41,7 @@ From the project you want to work on:
 
 ```sh
 sbx run -d --name command-code-agent \
-  ghcr.io/harindaka/sbx-vscode-commandcode:0.1.5 "$PWD"
+  ghcr.io/harindaka/sbx-vscode-commandcode:0.1.6 "$PWD"
 ```
 
 `-d` keeps the sandbox running after the command returns. Omit `-d` to attach an
@@ -58,7 +58,7 @@ argument:
 
 ```sh
 sbx run -d --name command-code-agent \
-  ghcr.io/harindaka/sbx-vscode-commandcode:0.1.5 "$PWD" \
+  ghcr.io/harindaka/sbx-vscode-commandcode:0.1.6 "$PWD" \
   --kit-arg baseImage=docker.io/sbx/shell-docker-image:latest
 ```
 
@@ -149,7 +149,7 @@ pin a specific one:
 
 ```sh
 sbx run -d --name command-code-agent \
-  ghcr.io/harindaka/sbx-vscode-commandcode:0.1.5 "$PWD" \
+  ghcr.io/harindaka/sbx-vscode-commandcode:0.1.6 "$PWD" \
   --kit-arg commandcodeVersion=latest
 ```
 
@@ -303,7 +303,7 @@ sbx kit validate .
 rm -rf dist && mkdir -p dist
 cp spec.yaml README.md LICENSE dist/
 cp -R files dist/
-sbx kit push dist ghcr.io/harindaka/sbx-vscode-commandcode:0.1.5
+sbx kit push dist ghcr.io/harindaka/sbx-vscode-commandcode:0.1.6
 ```
 
 This pushes the checked-in spec as-is, so the extension resolves `latest` at
