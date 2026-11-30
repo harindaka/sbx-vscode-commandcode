@@ -54,7 +54,10 @@ open_vscode() {
         exit 2
     fi
     # sbx setup ssh only configures Host *.sbx, so the sandbox name needs the suffix.
-    exec code --remote "ssh-remote+${host}.sbx" "$folder"
+    # Workspace Trust is a client-side check, so it cannot be seeded from the kit.
+    # This launch flag turns it off for the window we open, which skips the
+    # "Do you trust the authors of this folder?" prompt.
+    exec code --disable-workspace-trust --remote "ssh-remote+${host}.sbx" "$folder"
 }
 
 case "$cmd" in

@@ -116,6 +116,25 @@ to it).
 The first connection downloads the VS Code Server into the sandbox. The kit's
 network allow list covers the download and the Marketplace.
 
+### Workspace Trust
+
+VS Code asks *"Do you trust the authors of the files in this folder?"* the first
+time it opens a folder. Workspace Trust is evaluated by the desktop client, not
+the sandbox, so nothing in the kit can suppress it. `vsccc.sh up` passes
+`--disable-workspace-trust` to `code`, which turns the feature off for the window
+it opens and skips the prompt.
+
+Opening the sandbox by hand still prompts once. To do the same manually:
+
+```sh
+code --disable-workspace-trust --remote "ssh-remote+command-code-agent.sbx" \
+  /home/you/src/my-project
+```
+
+Alternatively, trust the folder once in that window (**Trust** in the prompt, or
+**Workspaces: Manage Workspace Trust**); the client remembers it per remote
+folder, so the prompt does not return for that sandbox.
+
 ## Command Code
 
 The kit preinstalls `commandcode.commandcode-vscode` into
