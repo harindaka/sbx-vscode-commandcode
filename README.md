@@ -136,6 +136,38 @@ sbx run -d --name command-code-agent \
 If it does not appear after the first connection, run **Developer: Reload
 Window** or install it once from the Extensions view.
 
+### Full Access mode
+
+The kit seeds the extension's **Full Access** mode (bypass permissions) so the
+agent runs shell commands and edits files without approval prompts. It does this
+with a static file baked into the kit, `files/home/.commandcode/settings.json`,
+which the sandbox engine copies to `/home/agent/.commandcode/settings.json` at
+creation. Because it is part of the kit, it applies however the sandbox is
+created — `vsccc.sh up`, or plain `sbx run`/`sbx create` against the kit.
+
+The file sets `permissions.defaultMode` to `"bypass"`, the value the extension
+calls **Full Access** (the same as picking it in the extension). It only affects
+sandboxes created from this kit.
+
+Settings live in the sandbox's home directory, not the mounted workspace, so the
+seed never touches your project's `.commandcode/settings.json`. If you change the
+mode in the extension, the change persists across stops and restarts; to reseed
+it, recreate the sandbox (`./vsccc.sh rm` then `./vsccc.sh up`).
+
+To turn it on for a sandbox created before this file existed, run:
+
+```sh
+sbx exec -u 1000 -- command-code-agent sh -c '
+  file="$HOME/.commandcode/settings.json"
+  mkdir -p "$HOME/.commandcode"
+  [ -s "$file" ] || echo "{}" > "$file"
+  jq ".permissions = (.permissions // {}) | .permissions.defaultMode = \"bypass\"" \
+    "$file" > "$file.tmp" && mv "$file.tmp" "$file"
+'
+```
+
+Then reopen the chat (or **Developer: Reload Window**).
+
 ### Sign-in callback
 
 Command Code runs a temporary loopback callback server on ports **5959-5968**
@@ -217,12 +249,12 @@ It needs `sbx` and the `code` CLI on `PATH` (see Prerequisites).
 ```
 
 `publish.sh` validates the kit, resolves the newest Command Code extension from
-the Marketplace, stages only `spec.yaml`, `README.md`, and `LICENSE` into
-`dist/` (`sbx kit push` archives every file in the directory, including `.git/`,
-so it must never run from the repo root), pins the extension version in the
-staged spec, bumps `VERSION`, updates the reference in `vsccc.sh` and this
-README, commits, pushes the kit, then tags and pushes `vX.Y.Z`, and finally
-creates a GitHub release for that tag with `vsccc.sh` attached (see
+the Marketplace, stages `spec.yaml`, `README.md`, `LICENSE`, and the `files/`
+directory into `dist/` (`sbx kit push` archives every file in the directory,
+including `.git/`, so it must never run from the repo root), pins the extension
+version in the staged spec, bumps `VERSION`, updates the reference in `vsccc.sh`
+and this README, commits, pushes the kit, then tags and pushes `vX.Y.Z`, and
+finally creates a GitHub release for that tag with `vsccc.sh` attached (see
 [The `vsccc.sh` helper](#the-vsccsh-helper)).
 
 It needs a clean working tree (apart from `VERSION` and `publish.sh`, which it
@@ -250,6 +282,7 @@ Manual equivalent:
 sbx kit validate .
 rm -rf dist && mkdir -p dist
 cp spec.yaml README.md LICENSE dist/
+cp -R files dist/
 sbx kit push dist ghcr.io/harindaka/sbx-vscode-commandcode:0.1.5
 ```
 

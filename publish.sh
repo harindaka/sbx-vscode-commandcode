@@ -348,6 +348,7 @@ sbx kit validate .
 rm -rf dist
 mkdir -p dist
 cp spec.yaml README.md LICENSE dist/
+cp -R files dist/
 
 bake_extension_version() {
     local file="$1" version="$2" tmp
