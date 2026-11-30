@@ -2,7 +2,7 @@
 # Start, stop, or remove a sandbox from this kit for the current directory.
 #
 # Usage:
-#   ./vsccc.sh up [--docker-base] [NAME] [WORKSPACE]
+#   ./vsccc.sh up [--docker-base] [--local-kit PATH] [NAME] [WORKSPACE]
 #   ./vsccc.sh down [NAME]
 #   ./vsccc.sh rm [NAME]
 #   ./vsccc.sh ls
@@ -12,24 +12,34 @@
 #
 # Defaults: NAME=command-code-agent, WORKSPACE=$PWD,
 #           KIT=ghcr.io/harindaka/sbx-vscode-commandcode:0.1.5
-# Override the kit with VSCCC_KIT (absolute path to a local kit, or another ref).
-# Pass --docker-base to 'up' to create the sandbox on the shell-docker base
-# image (docker.io/sbx/shell-docker-image) instead of the default shell image.
-# The base is fixed at creation, so it only applies to a new sandbox.
+# Pass --local-kit PATH to run the kit from a local checkout instead of the
+# registry. Pass --docker-base to 'up' to create the sandbox on the shell-docker
+# base image (docker.io/sbx/shell-docker-image) instead of the default shell
+# image. The base is fixed at creation, so it only applies to a new sandbox.
 set -euo pipefail
 
-kit_ref="${VSCCC_KIT:-ghcr.io/harindaka/sbx-vscode-commandcode:0.1.5}"
+kit_ref="ghcr.io/harindaka/sbx-vscode-commandcode:0.1.5"
 default_name="command-code-agent"
 fallback_folder="/home/agent/workspace"
 shell_docker_image="docker.io/sbx/shell-docker-image:latest"
 
 docker_base=0
 positional=()
-for arg in "$@"; do
-    case "$arg" in
+while [ "$#" -gt 0 ]; do
+    case "$1" in
         --docker-base) docker_base=1 ;;
-        *) positional+=("$arg") ;;
+        --local-kit)
+            [ "$#" -ge 2 ] || {
+                echo "vsccc.sh: --local-kit needs a path to a local kit" >&2
+                exit 2
+            }
+            kit_ref="$2"
+            shift
+            ;;
+        --local-kit=*) kit_ref="${1#*=}" ;;
+        *) positional+=("$1") ;;
     esac
+    shift
 done
 
 cmd="${positional[0]:-}"

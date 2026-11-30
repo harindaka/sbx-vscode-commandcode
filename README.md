@@ -32,7 +32,8 @@ see [The `vsccc.sh` helper](#the-vsccsh-helper).
   ```
 
   Alternatively, skip the registry and run the kit from a local checkout with
-  `VSCCC_KIT="$PWD"`.
+  `./vsccc.sh up --local-kit "$PWD"`, or pass the directory in place of the
+  registry reference to `sbx run` (see below).
 
 ## Create and start the sandbox
 
@@ -248,7 +249,7 @@ Run it from the project directory you want to open:
 Usage:
 
 ```sh
-./vsccc.sh up [--docker-base] [NAME] [WORKSPACE]   # create/start and connect
+./vsccc.sh up [--docker-base] [--local-kit PATH] [NAME] [WORKSPACE]   # create/start and connect
 ./vsccc.sh down [NAME]                             # pause, keep state
 ./vsccc.sh rm [NAME]                               # delete the sandbox
 ./vsccc.sh ls                                      # list sandboxes
@@ -256,8 +257,8 @@ Usage:
 
 Defaults: `NAME=command-code-agent`, `WORKSPACE=$PWD`, and the kit reference
 matching this release. `--docker-base` creates a new sandbox on the
-isolated Docker Engine base image. Set `VSCCC_KIT` to point at a local checkout
-or a different kit tag.
+isolated Docker Engine base image. `--local-kit PATH` runs the kit from a local
+checkout instead of the registry.
 
 It needs `sbx` and the `code` CLI on `PATH` (see Prerequisites).
 
@@ -308,11 +309,11 @@ sbx kit push dist ghcr.io/harindaka/sbx-vscode-commandcode:0.1.5
 This pushes the checked-in spec as-is, so the extension resolves `latest` at
 sandbox creation instead of being pinned.
 
-`vsccc.sh` uses that reference by default. Override it with `VSCCC_KIT` to try a
-local or differently tagged kit:
+`vsccc.sh` uses that reference by default. Pass `--local-kit` to try a local
+checkout instead:
 
 ```sh
-VSCCC_KIT="$PWD" ./vsccc.sh up my-sandbox
+./vsccc.sh up --local-kit "$PWD" my-sandbox
 ```
 
 ## Notes
@@ -328,7 +329,7 @@ VSCCC_KIT="$PWD" ./vsccc.sh up my-sandbox
   is not your host's: it cannot see host images, containers, or the host daemon.
   The Docker Hub hosts it needs for pulls are already in
   `permissions.network.allow`. Both switches need a kit built from this spec —
-  republish, or use `VSCCC_KIT="$PWD"`.
+  republish, or use `--local-kit "$PWD"`.
 - This kit installs the VS Code extension only. If you also want the `cmd` CLI
   in the integrated terminal, add this to `setup.install`:
 
