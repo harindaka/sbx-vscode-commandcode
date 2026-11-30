@@ -118,7 +118,11 @@ case "$cmd" in
         sbx ls
         ;;
     *)
-        sed -n '2,${/^#/!q;s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}"
+        sed -n '1d
+/^#/!q
+s/^#//
+s/^ //
+p' "${BASH_SOURCE[0]}"
         exit 2
         ;;
 esac
