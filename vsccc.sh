@@ -78,6 +78,17 @@ open_vscode() {
 }
 
 case "$cmd" in
+    up|down|rm|ls)
+        if ! command -v sbx >/dev/null 2>&1; then
+            echo "vsccc.sh: the 'sbx' CLI is not on PATH" >&2
+            echo "vsccc.sh: install Docker Sandboxes, then sign in with 'sbx login'" >&2
+            echo "vsccc.sh: see the Prerequisites section of the README for details" >&2
+            exit 2
+        fi
+        ;;
+esac
+
+case "$cmd" in
     up)
         # --local-kit and --docker-base only take effect when the sandbox is
         # created. Attaching cannot apply them, so fail instead of ignoring them.

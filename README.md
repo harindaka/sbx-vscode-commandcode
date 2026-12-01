@@ -5,10 +5,10 @@ Desktop's **Remote - SSH** against a microVM. The editor UI stays on your host;
 the workspace, terminals, and the Command Code extension run inside the
 sandbox.
 
-Everything here works with plain `sbx` commands. `vsccc.sh` is an optional
-convenience wrapper around them, available from the
+Everything here works with plain `sbx` commands. `vsccc.sh`/`vsccc.ps1` are
+optional convenience wrappers around them, available from the
 [Releases page](https://github.com/harindaka/sbx-vscode-commandcode/releases);
-see [The `vsccc.sh` helper](#the-vsccsh-helper).
+see [The `vsccc` helper](#the-vsccc-helper).
 
 ## Prerequisites
 
@@ -224,17 +224,18 @@ Authentication persists inside the sandbox across stops and restarts.
 These wrap the matching `sbx` commands (`sbx stop`, `sbx run -d --name`, and
 `sbx rm --force`).
 
-## The `vsccc.sh` helper
+## The `vsccc` helper
 
-`vsccc.sh` is an optional convenience script. It is not required — every step
-above can be done with plain `sbx` and `code` commands — but it bundles the
+`vsccc.sh` (Linux/macOS) and `vsccc.ps1` (Windows, PowerShell 7+) are optional
+convenience scripts with identical behavior. They are not required — every step
+above can be done with plain `sbx` and `code` commands — but they bundle the
 common flow into one command: `sbx run --name` creates the sandbox, attaches to
 it, or starts it when it is stopped, and then VS Code Desktop connects to the
-mounted workspace. It is idempotent, so re-running it just reconnects.
+mounted workspace. They are idempotent, so re-running just reconnects.
 
-Download it from the
+Download them from the
 [Releases page](https://github.com/harindaka/sbx-vscode-commandcode/releases):
-each release attaches the `vsccc.sh` that matches that kit version. You can also
+each release attaches the helpers that match that kit version. You can also
 grab the latest directly:
 
 ```sh
@@ -243,13 +244,22 @@ curl -fsSL -o vsccc.sh \
 chmod +x vsccc.sh
 ```
 
+```powershell
+curl.exe -fsSL -o vsccc.ps1 `
+  https://github.com/harindaka/sbx-vscode-commandcode/releases/latest/download/vsccc.ps1
+```
+
 Run it from the project directory you want to open:
 
 ```sh
 ./vsccc.sh up
 ```
 
-Usage:
+```powershell
+./vsccc.ps1 up
+```
+
+Usage (the same for both; `vsccc.ps1` mirrors `vsccc.sh`):
 
 ```sh
 ./vsccc.sh up [--docker-base] [--local-kit PATH] [NAME] [WORKSPACE]   # create/start and connect
@@ -264,7 +274,9 @@ Engine base image. `--local-kit PATH` runs the kit from a local checkout instead
 of the registry. Both are creation-time only: if the named sandbox already
 exists, `up` fails and asks you to remove it first.
 
-It needs `sbx` and the `code` CLI on `PATH` (see Prerequisites).
+They need `sbx` and the `code` CLI on `PATH` (see Prerequisites). On Windows that
+means the `code` CLI must resolve in PowerShell (the default install adds
+`bin\code.cmd` to `PATH`), and PowerShell 7 or later (`pwsh`).
 
 ## Publishing the kit
 
@@ -276,10 +288,10 @@ It needs `sbx` and the `code` CLI on `PATH` (see Prerequisites).
 the Marketplace, stages `spec.yaml`, `README.md`, `LICENSE`, and the `files/`
 directory into `dist/` (`sbx kit push` archives every file in the directory,
 including `.git/`, so it must never run from the repo root), pins the extension
-version in the staged spec, bumps `VERSION`, updates the reference in `vsccc.sh`
-and this README, commits, pushes the kit, then tags and pushes `vX.Y.Z`, and
-finally creates a GitHub release for that tag with `vsccc.sh` attached (see
-[The `vsccc.sh` helper](#the-vsccsh-helper)).
+version in the staged spec, bumps `VERSION`, updates the reference in `vsccc.sh`,
+`vsccc.ps1`, and this README, commits, pushes the kit, then tags and pushes
+`vX.Y.Z`, and finally creates a GitHub release for that tag with both helpers
+attached (see [The `vsccc` helper](#the-vsccc-helper)).
 
 It needs a clean working tree (apart from `VERSION` and `publish.sh`, which it
 manages) and registry credentials. If it cannot find GHCR credentials in the

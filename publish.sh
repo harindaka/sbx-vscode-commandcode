@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Publish this kit to an OCI registry with an automatic version bump, then
-# create a GitHub release for the tag with vsccc.sh attached so users can
-# download the helper without cloning the repo.
+# create a GitHub release for the tag with the vsccc helper scripts attached so
+# users can download them without cloning the repo.
 #
 # Usage:
 #   ./publish.sh [patch|minor|major|X.Y.Z]
@@ -26,7 +26,7 @@ set -euo pipefail
 usage() {
     cat <<'EOF'
 Publish this kit to an OCI registry with an automatic version bump, then create
-a GitHub release for the tag with vsccc.sh attached.
+a GitHub release for the tag with the vsccc helper scripts attached.
 
 Usage:
   ./publish.sh [patch|minor|major|X.Y.Z]
@@ -134,12 +134,12 @@ github_api() {
     curl "${args[@]}" "https://api.github.com${path}"
 }
 
-# Create the GitHub release for a tag and attach vsccc.sh, so users can
-# download and run the helper without cloning the repo. Idempotent: an existing
-# release is reused and a previously attached vsccc.sh is replaced.
+# Create the GitHub release for a tag and attach the helper scripts, so users
+# can download and run them without cloning the repo. Idempotent: an existing
+# release is reused and previously attached assets are replaced.
 create_release() {
-    local tag="$1" ref="$2" repo token notes existing id body created asset
-    local asset_name="vsccc.sh"
+    local tag="$1" ref="$2" repo token notes existing id body created asset_name
+    local asset_names=(vsccc.sh vsccc.ps1)
     repo="$(github_repo)" || {
         echo "publish.sh: cannot derive a GitHub repo from the origin remote" >&2
         return 1
@@ -159,12 +159,16 @@ Sandbox kit: \`$ref\`
 
 ## Quick start
 
-Download \`vsccc.sh\` from this release and run it from the project you want to
-open in VS Code:
+Download \`vsccc.sh\` (Linux/macOS) or \`vsccc.ps1\` (Windows) from this release
+and run it from the project you want to open in VS Code:
 
 \`\`\`sh
 chmod +x vsccc.sh
 ./vsccc.sh up
+\`\`\`
+
+\`\`\`powershell
+./vsccc.ps1 up
 \`\`\`
 
 It creates the sandbox from \`$ref\`, mounts the current directory, and connects
@@ -195,22 +199,24 @@ EOF
         printf 'publish.sh: created GitHub release %s\n' "$tag"
     fi
 
-    asset="$(github_api GET "/repos/$repo/releases/$id/assets" "$token" \
-        | jq -r --arg n "$asset_name" '.[] | select(.name == $n) | .id' | head -1)"
-    if [ -n "$asset" ]; then
-        github_api DELETE "/repos/$repo/releases/assets/$asset" "$token" >/dev/null
-    fi
-    curl -fsS -X POST \
-        -H "Authorization: Bearer $token" \
-        -H 'Accept: application/vnd.github+json' \
-        -H 'Content-Type: text/plain' \
-        --data-binary "@$asset_name" \
-        "https://uploads.github.com/repos/$repo/releases/$id/assets?name=$asset_name" >/dev/null || {
-        echo "publish.sh: could not attach $asset_name to the GitHub release" >&2
-        return 1
-    }
-    printf 'publish.sh: attached %s to https://github.com/%s/releases/tag/%s\n' \
-        "$asset_name" "$repo" "$tag"
+    for asset_name in "${asset_names[@]}"; do
+        asset="$(github_api GET "/repos/$repo/releases/$id/assets" "$token" \
+            | jq -r --arg n "$asset_name" '.[] | select(.name == $n) | .id' | head -1)"
+        if [ -n "$asset" ]; then
+            github_api DELETE "/repos/$repo/releases/assets/$asset" "$token" >/dev/null
+        fi
+        curl -fsS -X POST \
+            -H "Authorization: Bearer $token" \
+            -H 'Accept: application/vnd.github+json' \
+            -H 'Content-Type: text/plain' \
+            --data-binary "@$asset_name" \
+            "https://uploads.github.com/repos/$repo/releases/$id/assets?name=$asset_name" >/dev/null || {
+            echo "publish.sh: could not attach $asset_name to the GitHub release" >&2
+            return 1
+        }
+        printf 'publish.sh: attached %s to https://github.com/%s/releases/tag/%s\n' \
+            "$asset_name" "$repo" "$tag"
+    done
 }
 
 image="${KIT_IMAGE:-ghcr.io/harindaka/sbx-vscode-commandcode}"
@@ -247,7 +253,7 @@ if [ -n "$release_only" ]; then
         exit 1
     }
     if [ "$dry_run" = "1" ]; then
-        printf 'publish.sh: dry run (release only)\n  repo:     %s\n  tag:      %s\n  asset:    vsccc.sh\n' \
+        printf 'publish.sh: dry run (release only)\n  repo:     %s\n  tag:      %s\n  assets:   vsccc.sh vsccc.ps1\n' \
             "$(github_repo || echo '<unknown>')" "$release_only"
         exit 0
     fi
@@ -319,7 +325,7 @@ if [ "$dry_run" = "1" ]; then
     printf 'publish.sh: dry run\n  version:   %s -> %s\n  artifact:  %s\n  tag:       %s\n  extension: %s (latest)\n  release:   %s %s\n' \
         "$current" "$new" "$ref" "$tag" "$extension_version" \
         "$(github_repo || echo '<unknown>')" \
-        "$([ "${SKIP_RELEASE:-0}" = "1" ] && echo skipped || echo "with vsccc.sh")"
+        "$([ "${SKIP_RELEASE:-0}" = "1" ] && echo skipped || echo "with vsccc.sh, vsccc.ps1")"
     exit 0
 fi
 
@@ -340,6 +346,7 @@ replace_ref() {
 if [ "$new" != "$current" ]; then
     printf '%s\n' "$new" > VERSION
     replace_ref vsccc.sh
+    replace_ref vsccc.ps1
     replace_ref README.md
 fi
 
@@ -378,7 +385,7 @@ printf 'publish.sh: artifact contents:\n'
 (cd dist && find . -type f | sort | sed 's|^\./|  |')
 
 if [ "$new" != "$current" ] || ! git ls-files --error-unmatch VERSION >/dev/null 2>&1; then
-    git add VERSION vsccc.sh README.md
+    git add VERSION vsccc.sh vsccc.ps1 README.md
     git commit -m "release: $tag"
 fi
 
