@@ -357,6 +357,10 @@ Name=Open in VSCCC Sandbox
 Icon=utilities-terminal
 Exec="__LAUNCHER__" %f
 MENU
+    # KService ignores a servicemenu .desktop that is not executable unless it
+    # is owned by root, surfacing "You are not authorised to execute this file"
+    # in Dolphin when the entry is clicked.
+    chmod +x "$dir/vsccc-sandbox.desktop"
 }
 
 install_linux_menu() {
