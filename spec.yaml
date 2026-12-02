@@ -50,7 +50,7 @@ credentials:
   # it into requests to api.commandcode.ai, so the real key stays on the host:
   # the sandbox only ever sees the "proxy-managed" sentinel, and processes
   # inside the sandbox cannot read the key. Store it once on the host with
-  # `sbx secret set commandcode` and authorize it; `./vsccc.sh up --api-key`
+  # `sbx secret set commandcode` and authorize it; `vsccc up --api-key`
   # does both in one step.
   - service: commandcode
     required: true

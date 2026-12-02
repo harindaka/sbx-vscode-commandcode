@@ -2,13 +2,13 @@
 # Start, stop, or remove a sandbox from this kit for the current directory.
 #
 # Usage:
-#   ./vsccc.ps1 up [--api-key] [--docker-base] [--local-kit PATH] [NAME] [WORKSPACE]
-#   ./vsccc.ps1 open [DIR]                     # open DIR in a sandbox named after it
-#   ./vsccc.ps1 down [NAME]
-#   ./vsccc.ps1 rm [NAME]
-#   ./vsccc.ps1 ls
-#   ./vsccc.ps1 install [--from URL]         # add "Open in VSCCC Sandbox" to the file explorer
-#   ./vsccc.ps1 uninstall                     # remove it again
+#   vsccc up [--api-key] [--docker-base] [--local-kit PATH] [NAME] [WORKSPACE]
+#   vsccc open [DIR]                    # open DIR in a sandbox named after it
+#   vsccc down [NAME]
+#   vsccc rm [NAME]
+#   vsccc ls
+#   vsccc install [--from URL]          # add "Open in VSCCC Sandbox" to the file explorer
+#   vsccc uninstall                     # remove it again
 #
 # 'up' is idempotent: one launch creates the sandbox or attaches to it (and
 # starts it if it is stopped), then connects VS Code Desktop with the sandbox's
@@ -53,7 +53,7 @@ for ($i = 0; $i -lt $args.Count; $i++) {
         $dockerBase = $true
     } elseif ($arg -eq '--from') {
         if ($i + 1 -ge $args.Count) {
-            Write-Err 'vsccc.ps1: --from needs a URL'
+            Write-Err 'vsccc: --from needs a URL'
             exit 2
         }
         $fromUrl = $args[$i + 1]
@@ -62,7 +62,7 @@ for ($i = 0; $i -lt $args.Count; $i++) {
         $fromUrl = $arg.Substring('--from='.Length)
     } elseif ($arg -eq '--local-kit') {
         if ($i + 1 -ge $args.Count) {
-            Write-Err 'vsccc.ps1: --local-kit needs a path to a local kit'
+            Write-Err 'vsccc: --local-kit needs a path to a local kit'
             exit 2
         }
         $kitRef = $args[$i + 1]
@@ -127,7 +127,7 @@ function Read-ApiKey {
 function Set-ApiKey {
     $key = Read-ApiKey
     if (-not $key) {
-        Write-Err 'vsccc.ps1: no key entered; the stored key is unchanged'
+        Write-Err 'vsccc: no key entered; the stored key is unchanged'
         return $false
     }
     # 'sbx secret set' prints its own prompt and status to stderr even when the
@@ -138,7 +138,7 @@ function Set-ApiKey {
         if ($out) { Write-Err (($out | Out-String).TrimEnd()) }
         return $false
     }
-    Write-Err 'vsccc.ps1: stored the Command Code API key'
+    Write-Err 'vsccc: stored the Command Code API key'
     return $true
 }
 
@@ -169,7 +169,7 @@ function Test-BindingPresent {
 function Add-Binding {
     $file = Get-CredentialsFile
     if (-not $file) {
-        Write-Err 'vsccc.ps1: cannot locate a config directory for sbx credentials.yaml'
+        Write-Err 'vsccc: cannot locate a config directory for sbx credentials.yaml'
         return $false
     }
     $dir = Split-Path -Parent $file
@@ -225,8 +225,8 @@ function Add-Binding {
 function Open-VSCode {
     param([string]$SbxName, [string]$Folder)
     if (-not (Get-Command code -ErrorAction SilentlyContinue)) {
-        Write-Err "vsccc.ps1: the 'code' CLI is not on PATH"
-        Write-Err "vsccc.ps1: in VS Code, run 'Shell Command: Install code command in PATH'"
+        Write-Err "vsccc: the 'code' CLI is not on PATH"
+        Write-Err "vsccc: in VS Code, run 'Shell Command: Install code command in PATH'"
         exit 2
     }
     # sbx setup ssh only configures Host *.sbx, so the sandbox name needs the suffix.
@@ -350,9 +350,9 @@ function Install-PathShim {
     if ($parts -notcontains $bin) {
         $joined = if ($userPath -and $userPath.TrimEnd(';')) { "$($userPath.TrimEnd(';'));$bin" } else { $bin }
         Set-UserPath $joined
-        Write-Host "vsccc.ps1: added $bin to the user Path"
+        Write-Host "vsccc: added $bin to the user Path"
     } else {
-        Write-Host "vsccc.ps1: $bin is already on the user Path"
+        Write-Host "vsccc: $bin is already on the user Path"
     }
 }
 
@@ -363,7 +363,7 @@ function Remove-PathShim {
         $kept = @($userPath -split ';' | Where-Object { $_ -ne '' -and $_ -ne $bin })
         if ($kept.Count -ne @($userPath -split ';' | Where-Object { $_ -ne '' }).Count) {
             Set-UserPath ($kept -join ';')
-            Write-Host "vsccc.ps1: removed $bin from the user Path"
+            Write-Host "vsccc: removed $bin from the user Path"
         }
     }
 }
@@ -386,7 +386,7 @@ function Install-Menu {
         $url = if ($fromUrl) { $fromUrl } else {
             "https://github.com/harindaka/sbx-vscode-commandcode/releases/download/v$($kitRef -replace '.*:','')/vsccc.ps1"
         }
-        Write-Host "vsccc.ps1: downloading $url"
+        Write-Host "vsccc: downloading $url"
         $tmp = [System.IO.Path]::GetTempFileName()
         try {
             # -OutFile keeps the download byte-for-byte; Invoke-RestMethod strips
@@ -394,13 +394,13 @@ function Install-Menu {
             Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing | Out-Null
         } catch {
             Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
-            Write-Err "vsccc.ps1: could not download $url"
-            Write-Err "vsccc.ps1: download vsccc.ps1 and run it, or pass --from URL"
+            Write-Err "vsccc: could not download $url"
+            Write-Err "vsccc: download vsccc.ps1 and run it, or pass --from URL"
             exit 1
         }
         if (-not (Select-String -LiteralPath $tmp -Pattern 'function Install-Menu' -Quiet)) {
             Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
-            Write-Err "vsccc.ps1: $url does not look like a vsccc.ps1 script"
+            Write-Err "vsccc: $url does not look like a vsccc.ps1 script"
             exit 1
         }
         Copy-Item -LiteralPath $tmp -Destination $dest -Force
@@ -410,8 +410,8 @@ function Install-Menu {
     Write-Launcher $launcher
     Write-ExplorerMenu $launcher
     Install-PathShim $data
-    Write-Host "vsccc.ps1: added 'Open in VSCCC Sandbox' to the Explorer context menu"
-    Write-Host "vsccc.ps1: right-click a folder (or its empty background) to use it"
+    Write-Host "vsccc: added 'Open in VSCCC Sandbox' to the Explorer context menu"
+    Write-Host "vsccc: right-click a folder (or its empty background) to use it"
 }
 
 function Uninstall-Menu {
@@ -421,9 +421,9 @@ function Uninstall-Menu {
     $data = Get-DataDir
     if (Test-Path -LiteralPath $data) {
         Remove-Item -LiteralPath $data -Recurse -Force
-        Write-Host "vsccc.ps1: removed $data"
+        Write-Host "vsccc: removed $data"
     }
-    Write-Host "vsccc.ps1: removed the Explorer context menu entry"
+    Write-Host "vsccc: removed the Explorer context menu entry"
 }
 
 function Show-Usage {
@@ -444,7 +444,7 @@ function Show-Usage {
 if ($cmd -eq 'open') {
     $target = if ($positional.Count -ge 2) { $positional[1] } else { (Get-Location).Path }
     if (-not (Test-Path -LiteralPath $target -PathType Container)) {
-        Write-Err "vsccc.ps1: not a directory: $target"
+        Write-Err "vsccc: not a directory: $target"
         exit 2
     }
     $workspace = (Resolve-Path -LiteralPath $target).Path
@@ -454,9 +454,9 @@ if ($cmd -eq 'open') {
 
 if ($cmd -in @('up', 'down', 'rm', 'ls')) {
     if (-not (Get-Command sbx -ErrorAction SilentlyContinue)) {
-        Write-Err "vsccc.ps1: the 'sbx' CLI is not on PATH"
-        Write-Err "vsccc.ps1: install Docker Sandboxes, then sign in with 'sbx login'"
-        Write-Err "vsccc.ps1: see the Prerequisites section of the README for details"
+        Write-Err "vsccc: the 'sbx' CLI is not on PATH"
+        Write-Err "vsccc: install Docker Sandboxes, then sign in with 'sbx login'"
+        Write-Err "vsccc: see the Prerequisites section of the README for details"
         exit 2
     }
 }
@@ -478,15 +478,15 @@ switch ($cmd) {
             if ($dockerBase) { $createOnly += '--docker-base' }
             if ($createOnly.Count -gt 0) {
                 $verb = if ($createOnly.Count -eq 1) { 'applies' } else { 'apply' }
-                Write-Err "vsccc.ps1: '$name' already exists; $($createOnly -join ' ') only $verb when the sandbox is created"
-                Write-Err "vsccc.ps1: remove it with './vsccc.ps1 rm $name' to recreate it"
+                Write-Err "vsccc: '$name' already exists; $($createOnly -join ' ') only $verb when the sandbox is created"
+                Write-Err "vsccc: remove it with 'vsccc rm $name' to recreate it"
                 exit 1
             }
             # The proxy re-reads the stored key on every request, so an update
             # applies to the running sandbox without a restart. Rotating is a
             # pure update, so stop here instead of relaunching VS Code.
             if ($apiKey) {
-                Write-Host "vsccc.ps1: rotated the Command Code API key for '$name'"
+                Write-Host "vsccc: rotated the Command Code API key for '$name'"
                 exit 0
             }
         } else {

@@ -160,15 +160,21 @@ Sandbox kit: \`$ref\`
 ## Quick start
 
 Download \`vsccc.sh\` (Linux/macOS) or \`vsccc.ps1\` (Windows) from this release
-and run it from the project you want to open in VS Code:
+and install the \`vsccc\` command:
 
 \`\`\`sh
 chmod +x vsccc.sh
-./vsccc.sh up
+./vsccc.sh install
 \`\`\`
 
 \`\`\`powershell
-./vsccc.ps1 up
+./vsccc.ps1 install
+\`\`\`
+
+Then run it from the project you want to open in VS Code:
+
+\`\`\`sh
+vsccc up
 \`\`\`
 
 It creates the sandbox from \`$ref\`, mounts the current directory, and connects

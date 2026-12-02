@@ -5,8 +5,8 @@ Desktop's **Remote - SSH** against a microVM. The editor UI stays on your host;
 the workspace, terminals, and the Command Code extension run inside the
 sandbox.
 
-Everything here works with plain `sbx` commands. `vsccc.sh`/`vsccc.ps1` are
-optional convenience wrappers around them, available from the
+Everything here works with plain `sbx` commands. `vsccc` is an optional
+convenience command around them, available from the
 [Releases page](https://github.com/harindaka/sbx-vscode-commandcode/releases);
 see [The `vsccc` helper](#the-vsccc-helper).
 
@@ -15,7 +15,7 @@ see [The `vsccc` helper](#the-vsccc-helper).
 - Docker Sandboxes (`sbx`) installed and signed in: `sbx login`
 - VS Code Desktop with the **Remote - SSH** extension
   (`ms-vscode-remote.remote-ssh`)
-- The `code` CLI on `PATH` only if you use `vsccc.sh` (VS Code: **Shell Command:
+- The `code` CLI on `PATH` only if you use `vsccc` (VS Code: **Shell Command:
   Install 'code' command in PATH**)
 - One-time host SSH setup:
 
@@ -32,7 +32,7 @@ see [The `vsccc` helper](#the-vsccc-helper).
   ```
 
   Alternatively, skip the registry and run the kit from a local checkout with
-  `./vsccc.sh up --local-kit "$PWD"`, or pass the directory in place of the
+  `vsccc up --local-kit "$PWD"`, or pass the directory in place of the
   registry reference to `sbx run` (see below).
 
 ## Create and start the sandbox
@@ -62,7 +62,7 @@ sbx run -d --name command-code-agent \
   --kit-arg baseImage=docker.io/sbx/shell-docker-image:latest
 ```
 
-`./vsccc.sh up --docker-base` exposes the same switch. Both the kit argument and
+`vsccc up --docker-base` exposes the same switch. Both the kit argument and
 the flag only apply when the sandbox is created; on an existing sandbox `up`
 fails rather than ignoring them.
 
@@ -72,7 +72,7 @@ sees it at `/home/you/src/my-project`.
 
 The kit also points `/home/agent/workspace` — the base image's default
 workdir — at that path, so opening the default folder still lands in the
-project. `vsccc.sh up` opens the workspace's actual path instead.
+project. `vsccc up` opens the workspace's actual path instead.
 
 Verify the connection:
 
@@ -83,12 +83,12 @@ ssh command-code-agent.sbx
 ## Connect VS Code
 
 `Remote - SSH: Connect to Host...` opens an empty window; it does not open a
-folder by itself. `vsccc.sh up` starts the sandbox if it is stopped, creates it
+folder by itself. `vsccc up` starts the sandbox if it is stopped, creates it
 from the kit if it does not exist, then connects and opens the sandbox's
 workspace in one step. It is idempotent, so running it again just reconnects:
 
 ```sh
-./vsccc.sh up
+vsccc up
 ```
 
 That runs the equivalent of:
@@ -105,7 +105,7 @@ Pass a sandbox name to create or reconnect to a different one, and optionally a
 workspace path as the second argument (it defaults to the current directory):
 
 ```sh
-./vsccc.sh up my-sandbox /path/to/project
+vsccc up my-sandbox /path/to/project
 ```
 
 The workspace path only applies when the sandbox is created: `up` runs from that
@@ -124,7 +124,7 @@ network allow list covers the download and the Marketplace.
 
 VS Code asks *"Do you trust the authors of the files in this folder?"* the first
 time it opens a folder. Workspace Trust is evaluated by the desktop client, not
-the sandbox, so nothing in the kit can suppress it. `vsccc.sh up` passes
+the sandbox, so nothing in the kit can suppress it. `vsccc up` passes
 `--disable-workspace-trust` to `code`, which turns the feature off for the window
 it opens and skips the prompt.
 
@@ -167,12 +167,12 @@ placed inside the sandbox. The kit declares the key as an sbx credential for
 outbound requests: the sandbox process sees only the fixed `proxy-managed`
 sentinel in its environment, and no process inside the sandbox can read the key.
 
-`vsccc.sh up` sets everything up. The first time, with no key stored yet, it
+`vsccc up` sets everything up. The first time, with no key stored yet, it
 prompts for the Command Code API key, stores it, authorizes it, and creates the
 sandbox:
 
 ```sh
-./vsccc.sh up
+vsccc up
 ```
 
 Later `up` runs reuse the stored key and do not prompt. To supply a different key
@@ -180,7 +180,7 @@ Later `up` runs reuse the stored key and do not prompt. To supply a different ke
 prompts and overwrites the stored key:
 
 ```sh
-./vsccc.sh up --api-key
+vsccc up --api-key
 ```
 
 An empty entry at either prompt is rejected and leaves any stored key untouched.
@@ -201,7 +201,7 @@ for this service is authorized without asking again.
 
 Two consequences of the proxy-managed design:
 
-- Authorization happens once per host. `vsccc.sh up` (or `--api-key`) writes the
+- Authorization happens once per host. `vsccc up` (or `--api-key`) writes the
   approval itself; plain `sbx create` asks for the one interactive approval.
 - The approval is read when the sandbox is created, so it must exist before then.
   The key itself is read on every request, so it can change later — see below.
@@ -213,7 +213,7 @@ effect immediately — no restart or recreate. To replace an expired or leaked k
 run from the project:
 
 ```sh
-./vsccc.sh up --api-key
+vsccc up --api-key
 ```
 
 On an existing sandbox that prompts for the new key and overwrites the stored
@@ -227,7 +227,7 @@ The next request the extension makes uses the new key. `--force` is what allows
 the overwrite; without it `sbx` asks for confirmation, and refuses non-interactively.
 
 For unattended use (CI, no terminal), `up` cannot prompt: store the key first
-with `sbx secret set commandcode` and write the approval (`./vsccc.sh up --api-key`
+with `sbx secret set commandcode` and write the approval (`vsccc up --api-key`
 does both when run once interactively). A terminal-less `up` with no stored key
 stops with a message rather than creating a sandbox that cannot authenticate.
 
@@ -238,7 +238,7 @@ agent runs shell commands and edits files without approval prompts. It does this
 with a static file baked into the kit, `files/home/.commandcode/settings.json`,
 which the sandbox engine copies to `/home/agent/.commandcode/settings.json` at
 creation. Because it is part of the kit, it applies however the sandbox is
-created — `vsccc.sh up`, or plain `sbx run`/`sbx create` against the kit.
+created — `vsccc up`, or plain `sbx run`/`sbx create` against the kit.
 
 The file sets `permissions.defaultMode` to `"bypass"`, the value the extension
 calls **Full Access** (the same as picking it in the extension). It only affects
@@ -247,7 +247,7 @@ sandboxes created from this kit.
 Settings live in the sandbox's home directory, not the mounted workspace, so the
 seed never touches your project's `.commandcode/settings.json`. If you change the
 mode in the extension, the change persists across stops and restarts; to reseed
-it, recreate the sandbox (`./vsccc.sh rm` then `./vsccc.sh up`).
+it, recreate the sandbox (`vsccc rm` then `vsccc up`).
 
 To turn it on for a sandbox created before this file existed, run:
 
@@ -266,10 +266,10 @@ Then reopen the chat (or **Developer: Reload Window**).
 ## Lifecycle
 
 ```sh
-./vsccc.sh down command-code-agent   # pause, keep installed tools and state
-./vsccc.sh up command-code-agent     # start it again and reconnect VS Code
-./vsccc.sh rm command-code-agent     # delete the sandbox and everything in it
-./vsccc.sh ls                        # list sandboxes
+vsccc down command-code-agent   # pause, keep installed tools and state
+vsccc up command-code-agent     # start it again and reconnect VS Code
+vsccc rm command-code-agent     # delete the sandbox and everything in it
+vsccc ls                        # list sandboxes
 ```
 
 These wrap the matching `sbx` commands (`sbx stop`, `sbx run -d --name`, and
@@ -277,49 +277,48 @@ These wrap the matching `sbx` commands (`sbx stop`, `sbx run -d --name`, and
 
 ## The `vsccc` helper
 
-`vsccc.sh` (Linux/macOS) and `vsccc.ps1` (Windows, PowerShell 7+) are optional
-convenience scripts with identical behavior. They are not required — every step
-above can be done with plain `sbx` and `code` commands — but they bundle the
-common flow into one command: `sbx run --name` creates the sandbox, attaches to
-it, or starts it when it is stopped, and then VS Code Desktop connects to the
-mounted workspace. They are idempotent, so re-running just reconnects.
+`vsccc` is an optional convenience command with identical behavior on
+Linux, macOS, and Windows (PowerShell 7+). It is not required — every step above
+can be done with plain `sbx` and `code` commands — but it bundles the common
+flow into one command: `sbx run --name` creates the sandbox, attaches to it, or
+starts it when it is stopped, and then VS Code Desktop connects to the mounted
+workspace. It is idempotent, so re-running just reconnects.
 
-Download them from the
+The command comes from a small bootstrap script published on the
 [Releases page](https://github.com/harindaka/sbx-vscode-commandcode/releases):
-each release attaches the helpers that match that kit version. You can also
-grab the latest directly:
+each release attaches a helper that matches that kit version, `vsccc.sh` for
+Linux/macOS and `vsccc.ps1` for Windows. Running its `install` command puts
+`vsccc` on your `PATH`. You can grab the latest directly:
 
 ```sh
 curl -fsSL -o vsccc.sh \
   https://github.com/harindaka/sbx-vscode-commandcode/releases/latest/download/vsccc.sh
 chmod +x vsccc.sh
+./vsccc.sh install
 ```
 
 ```powershell
 curl.exe -fsSL -o vsccc.ps1 `
   https://github.com/harindaka/sbx-vscode-commandcode/releases/latest/download/vsccc.ps1
+./vsccc.ps1 install
 ```
 
-Run it from the project directory you want to open:
+Once installed, run it from the project directory you want to open:
 
 ```sh
-./vsccc.sh up
+vsccc up
 ```
 
-```powershell
-./vsccc.ps1 up
-```
-
-Usage (the same for both; `vsccc.ps1` mirrors `vsccc.sh`):
+Usage (the same on every platform):
 
 ```sh
-./vsccc.sh up [--api-key] [--docker-base] [--local-kit PATH] [NAME] [WORKSPACE]   # create/start and connect
-./vsccc.sh open [DIR]                              # open DIR in a sandbox named after it
-./vsccc.sh down [NAME]                             # pause, keep state
-./vsccc.sh rm [NAME]                               # delete the sandbox
-./vsccc.sh ls                                      # list sandboxes
-./vsccc.sh install                                 # add "Open in VSCCC Sandbox" to the file explorer
-./vsccc.sh uninstall                               # remove it again
+vsccc up [--api-key] [--docker-base] [--local-kit PATH] [NAME] [WORKSPACE]   # create/start and connect
+vsccc open [DIR]                              # open DIR in a sandbox named after it
+vsccc down [NAME]                             # pause, keep state
+vsccc rm [NAME]                               # delete the sandbox
+vsccc ls                                      # list sandboxes
+vsccc install                                 # add "Open in VSCCC Sandbox" to the file explorer
+vsccc uninstall                               # remove it again
 ```
 
 Defaults: `NAME=command-code-agent`, `WORKSPACE=$PWD`, and the kit reference
@@ -332,7 +331,7 @@ Engine base image. `--local-kit PATH` runs the kit from a local checkout instead
 of the registry. `--docker-base` and `--local-kit` are creation-time only: if the
 named sandbox already exists, `up` fails and asks you to remove it first.
 
-They need `sbx` and the `code` CLI on `PATH` (see Prerequisites). On Windows that
+It needs `sbx` and the `code` CLI on `PATH` (see Prerequisites). On Windows that
 means the `code` CLI must resolve in PowerShell (the default install adds
 `bin\code.cmd` to `PATH`), and PowerShell 7 or later (`pwsh`).
 
@@ -343,7 +342,7 @@ menu, so you can right-click a folder and open it in a sandbox without a
 terminal:
 
 ```sh
-./vsccc.sh install     # or: ./vsccc.ps1 install
+vsccc install
 ```
 
 Installing straight from the Releases page works in one command too — when the
@@ -385,7 +384,7 @@ and registers the menu entry for the file managers it finds:
 | macOS | Finder Quick Action (also in the Services menu) |
 | Windows | Explorer context menu on folders and folder backgrounds |
 
-The entry runs the equivalent of `./vsccc.sh open <folder>`, which starts or
+The entry runs the equivalent of `vsccc open <folder>`, which starts or
 reconnects to a sandbox named `vsccc-<folder>-<hash>`. The hash is derived from
 the full path, so two projects that share a basename (`~/work/app` and
 `~/play/app`) get separate sandboxes, and clicking the same folder again reopens
@@ -396,7 +395,7 @@ Windows) so the prompt can be answered.
 Remove it again with:
 
 ```sh
-vsccc uninstall        # or: ./vsccc.sh uninstall
+vsccc uninstall
 ```
 
 That removes the menu entry, the installed copy, the `vsccc` command and, on
@@ -467,11 +466,11 @@ sbx kit push dist ghcr.io/harindaka/sbx-vscode-commandcode:0.1.9
 This pushes the checked-in spec as-is, so the extension resolves `latest` at
 sandbox creation instead of being pinned.
 
-`vsccc.sh` uses that reference by default. Pass `--local-kit` to try a local
+`vsccc` uses that reference by default. Pass `--local-kit` to try a local
 checkout instead:
 
 ```sh
-./vsccc.sh up --local-kit "$PWD" my-sandbox
+vsccc up --local-kit "$PWD" my-sandbox
 ```
 
 ## Notes
@@ -483,7 +482,7 @@ checkout instead:
   Ubuntu, rebuilt nightly). It ships the Docker CLI but no engine, so `docker`
   has no daemon to talk to. Create the sandbox with
   `--kit-arg baseImage=docker.io/sbx/shell-docker-image:latest` (or
-  `./vsccc.sh up --docker-base`) for an isolated Docker Engine. That engine
+  `vsccc up --docker-base`) for an isolated Docker Engine. That engine
   is not your host's: it cannot see host images, containers, or the host daemon.
   The Docker Hub hosts it needs for pulls are already in
   `permissions.network.allow`. Both switches need a kit built from this spec —
