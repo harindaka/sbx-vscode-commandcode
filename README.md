@@ -159,6 +159,65 @@ sbx run -d --name command-code-agent \
 If it does not appear after the first connection, run **Developer: Reload
 Window** or install it once from the Extensions view.
 
+### API key
+
+The extension authenticates with a Command Code API key. The key is *never*
+placed inside the sandbox. The kit declares the key as an sbx credential for
+`api.commandcode.ai`, so the host-side sbx proxy injects it into the extension's
+outbound requests: the sandbox process sees only the fixed `proxy-managed`
+sentinel in its environment, and no process inside the sandbox can read the key.
+
+Store the key once on the host, then authorize it. `vsccc.sh up --api-key` does
+both in one step (it prompts for the key the first time and reuses the stored
+one after that):
+
+```sh
+./vsccc.sh up --api-key
+```
+
+The equivalent with plain `sbx`:
+
+```sh
+sbx secret set commandcode          # prompts for the key
+sbx create --name command-code-agent \
+  ghcr.io/harindaka/sbx-vscode-commandcode:0.1.7 "$PWD"
+```
+
+The first `sbx create` asks to approve the kit's credential and records your
+approval in `~/.config/sbx/credentials.yaml`. Approve it, and every later sandbox
+for this service is authorized without asking again.
+
+Two consequences of the proxy-managed design:
+
+- Authorization happens once per host. `--api-key` writes the approval itself, so
+  it works unattended; plain `sbx create` needs the one interactive approval.
+- The approval is read when the sandbox is created, so it must exist before then.
+  The key itself is read on every request, so it can change later — see below.
+
+### Rotating the key
+
+The proxy looks up the stored key for each outbound request, so a new key takes
+effect immediately — no restart or recreate. To replace an expired or leaked key,
+run from the project:
+
+```sh
+./vsccc.sh up --api-key
+```
+
+On an existing sandbox that prompts for the new key and overwrites the stored
+one. The equivalent with plain `sbx`:
+
+```sh
+sbx secret set commandcode --force   # prompts for the new key
+```
+
+The next request the extension makes uses the new key. `--force` is what allows
+the overwrite; without it `sbx` asks for confirmation, and refuses non-interactively.
+
+If you run `up` without `--api-key` and the key or its approval is missing, the
+helper stops instead of creating a sandbox that cannot authenticate. Store the
+key ahead of time with `sbx secret set commandcode` to skip the prompt.
+
 ### Full Access mode
 
 The kit seeds the extension's **Full Access** mode (bypass permissions) so the
@@ -191,31 +250,10 @@ sbx exec -u 1000 -- command-code-agent sh -c '
 
 Then reopen the chat (or **Developer: Reload Window**).
 
-### Sign-in callback
-
-Command Code runs a temporary loopback callback server on ports **5959-5968**
-inside the sandbox. Remote - SSH normally forwards those ports to your host
-automatically.
-
-If the browser sign-in does not complete, open VS Code's **Ports** panel for the
-remote window and forward `5959` (and, if needed, the rest of the range), or
-reconnect with local forwards:
-
-```sh
-ssh -L 5959:127.0.0.1:5959 -L 5960:127.0.0.1:5960 \
-    -L 5961:127.0.0.1:5961 -L 5962:127.0.0.1:5962 \
-    -L 5963:127.0.0.1:5963 -L 5964:127.0.0.1:5964 \
-    -L 5965:127.0.0.1:5965 -L 5966:127.0.0.1:5966 \
-    -L 5967:127.0.0.1:5967 -L 5968:127.0.0.1:5968 \
-    command-code-agent.sbx
-```
-
-Authentication persists inside the sandbox across stops and restarts.
-
 ## Lifecycle
 
 ```sh
-./vsccc.sh down command-code-agent   # pause, keep installed tools and sign-in state
+./vsccc.sh down command-code-agent   # pause, keep installed tools and state
 ./vsccc.sh up command-code-agent     # start it again and reconnect VS Code
 ./vsccc.sh rm command-code-agent     # delete the sandbox and everything in it
 ./vsccc.sh ls                        # list sandboxes
@@ -262,17 +300,20 @@ Run it from the project directory you want to open:
 Usage (the same for both; `vsccc.ps1` mirrors `vsccc.sh`):
 
 ```sh
-./vsccc.sh up [--docker-base] [--local-kit PATH] [NAME] [WORKSPACE]   # create/start and connect
+./vsccc.sh up [--api-key] [--docker-base] [--local-kit PATH] [NAME] [WORKSPACE]   # create/start and connect
 ./vsccc.sh down [NAME]                             # pause, keep state
 ./vsccc.sh rm [NAME]                               # delete the sandbox
 ./vsccc.sh ls                                      # list sandboxes
 ```
 
 Defaults: `NAME=command-code-agent`, `WORKSPACE=$PWD`, and the kit reference
-matching this release. `--docker-base` creates the sandbox on the isolated Docker
+matching this release. `--api-key` stores the Command Code API key (prompting if
+none is stored) and authorizes a new sandbox; on an existing sandbox it rotates
+the key instead; see [API key](#api-key) and [Rotating the key](#rotating-the-key).
+`--docker-base` creates the sandbox on the isolated Docker
 Engine base image. `--local-kit PATH` runs the kit from a local checkout instead
-of the registry. Both are creation-time only: if the named sandbox already
-exists, `up` fails and asks you to remove it first.
+of the registry. `--docker-base` and `--local-kit` are creation-time only: if the
+named sandbox already exists, `up` fails and asks you to remove it first.
 
 They need `sbx` and the `code` CLI on `PATH` (see Prerequisites). On Windows that
 means the `code` CLI must resolve in PowerShell (the default install adds

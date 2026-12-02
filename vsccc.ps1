@@ -2,7 +2,7 @@
 # Start, stop, or remove a sandbox from this kit for the current directory.
 #
 # Usage:
-#   ./vsccc.ps1 up [--docker-base] [--local-kit PATH] [NAME] [WORKSPACE]
+#   ./vsccc.ps1 up [--api-key] [--docker-base] [--local-kit PATH] [NAME] [WORKSPACE]
 #   ./vsccc.ps1 down [NAME]
 #   ./vsccc.ps1 rm [NAME]
 #   ./vsccc.ps1 ls
@@ -18,6 +18,11 @@
 # base image (docker.io/sbx/shell-docker-image) instead of the default shell
 # image. Both only apply at creation: 'up' fails if the named sandbox already
 # exists, since attaching cannot change them.
+# Pass --api-key to 'up' to store the Command Code API key and authorize a new
+# sandbox to use it, or to rotate the key when the named sandbox already exists
+# (the proxy re-reads the stored key per request, so rotation needs no restart).
+# The key is kept on the host and injected into requests by the sbx proxy, so
+# processes inside the sandbox can never read it.
 $ErrorActionPreference = 'Stop'
 
 $kitRef = 'ghcr.io/harindaka/sbx-vscode-commandcode:0.1.7'
@@ -32,10 +37,13 @@ function Write-Err {
 
 $dockerBase = $false
 $localKit = $false
+$apiKey = $false
 $positional = [System.Collections.Generic.List[string]]::new()
 for ($i = 0; $i -lt $args.Count; $i++) {
     $arg = $args[$i]
-    if ($arg -eq '--docker-base') {
+    if ($arg -eq '--api-key') {
+        $apiKey = $true
+    } elseif ($arg -eq '--docker-base') {
         $dockerBase = $true
     } elseif ($arg -eq '--local-kit') {
         if ($i + 1 -ge $args.Count) {
@@ -76,6 +84,92 @@ function Test-SandboxExists {
         if ("$line".Trim() -eq $Name) { return $true }
     }
     return $false
+}
+
+function Test-SecretStored {
+    $out = & sbx secret ls --service commandcode --json 2>$null
+    if ($LASTEXITCODE -ne 0) { return $false }
+    return (($out -join "`n") -match '"name"\s*:\s*"commandcode"')
+}
+
+# sbx stores credential approvals in credentials.yaml. There is no
+# non-interactive sbx command to add one, so append the commandcode binding
+# ourselves, keeping any bindings already in the file. Path mirrors sbx's own
+# resolution: an absolute $env:XDG_CONFIG_HOME, then the home directory, then
+# %APPDATA% on Windows.
+function Get-CredentialsFile {
+    if ($env:XDG_CONFIG_HOME -and ([System.IO.Path]::IsPathRooted($env:XDG_CONFIG_HOME))) {
+        return (Join-Path $env:XDG_CONFIG_HOME 'sbx/credentials.yaml')
+    } elseif ($env:HOME) {
+        return (Join-Path $env:HOME '.config/sbx/credentials.yaml')
+    } elseif ($env:APPDATA) {
+        return (Join-Path $env:APPDATA 'sbx/credentials.yaml')
+    }
+    return $null
+}
+
+function Test-BindingPresent {
+    $file = Get-CredentialsFile
+    if (-not $file -or -not (Test-Path -LiteralPath $file)) { return $false }
+    $text = Get-Content -LiteralPath $file -Raw
+    if (-not $text) { return $false }
+    return (($text -match '(?m)^\s+commandcode:\s*$') -and ($text -match 'api\.commandcode\.ai'))
+}
+
+function Add-Binding {
+    $file = Get-CredentialsFile
+    if (-not $file) {
+        Write-Err 'vsccc.ps1: cannot locate a config directory for sbx credentials.yaml'
+        return $false
+    }
+    $dir = Split-Path -Parent $file
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    }
+    $block = "bindings:`n    commandcode:`n        apiKey:`n            domains:`n                - api.commandcode.ai`n"
+
+    if (-not (Test-Path -LiteralPath $file) -or (Get-Item -LiteralPath $file).Length -eq 0) {
+        [System.IO.File]::WriteAllText($file, $block)
+        return $true
+    }
+
+    $text = Get-Content -LiteralPath $file -Raw
+    if ($text -match '(?m)^\s+commandcode:\s*$') { return $true }
+
+    if ($text -match '(?m)^bindings:\s*\{\}\s*$') {
+        $text = [regex]::Replace($text, '(?m)^bindings:\s*\{\}\s*$', $block.TrimEnd("`n"))
+        [System.IO.File]::WriteAllText($file, $text)
+        return $true
+    }
+
+    if ($text -match '(?m)^bindings:\s*$') {
+        $indent = 4
+        $m = [regex]::Match($text, '(?m)^bindings:\s*$[^\n]*\n(\s+)\S')
+        if ($m.Success) { $indent = $m.Groups[1].Length }
+        $lines = $text -split "`n"
+        $out = [System.Collections.Generic.List[string]]::new()
+        $inserted = $false
+        foreach ($line in $lines) {
+            $out.Add($line)
+            if (-not $inserted -and $line -match '^bindings:\s*$') {
+                $p1 = ' ' * $indent
+                $p2 = ' ' * ($indent * 2)
+                $p3 = ' ' * ($indent * 3)
+                $p4 = ' ' * ($indent * 4)
+                $out.Add("${p1}commandcode:")
+                $out.Add("${p2}apiKey:")
+                $out.Add("${p3}domains:")
+                $out.Add("${p4}- api.commandcode.ai")
+                $inserted = $true
+            }
+        }
+        [System.IO.File]::WriteAllText($file, ($out -join "`n"))
+        return $true
+    }
+
+    $sep = if ($text.EndsWith("`n")) { '' } else { "`n" }
+    [System.IO.File]::WriteAllText($file, $text + $sep + "`n" + $block)
+    return $true
 }
 
 function Open-VSCode {
@@ -119,6 +213,27 @@ if ($cmd -in @('up', 'down', 'rm', 'ls')) {
 
 switch ($cmd) {
     'up' {
+        if ($apiKey) {
+            # 'up --api-key' on an existing sandbox rotates the key: the proxy
+            # re-reads the stored secret on every request, so a new key takes
+            # effect immediately without restarting or recreating the sandbox.
+            if (Test-SandboxExists $name) {
+                & sbx secret set commandcode --force
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                Write-Host "vsccc.ps1: rotated the Command Code API key for '$name'"
+                exit 0
+            }
+            # New sandbox: reuse a stored key instead of asking again.
+            if (-not (Test-SecretStored)) {
+                & sbx secret set commandcode
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                if (-not (Test-SecretStored)) {
+                    Write-Err 'vsccc.ps1: no Command Code API key was stored'
+                    exit 2
+                }
+            }
+            if (-not (Add-Binding)) { exit 1 }
+        }
         # --local-kit and --docker-base only take effect when the sandbox is
         # created. Attaching cannot apply them, so fail instead of ignoring them.
         if (Test-SandboxExists $name) {
@@ -129,6 +244,14 @@ switch ($cmd) {
                 $verb = if ($createOnly.Count -eq 1) { 'applies' } else { 'apply' }
                 Write-Err "vsccc.ps1: '$name' already exists; $($createOnly -join ' ') only $verb when the sandbox is created"
                 Write-Err "vsccc.ps1: remove it with './vsccc.ps1 rm $name' to recreate it"
+                exit 1
+            }
+        } else {
+            # The API key is the only way in: the browser sign-in flow is not
+            # provisioned, so a sandbox created without it cannot authenticate.
+            if (-not (Test-SecretStored) -or -not (Test-BindingPresent)) {
+                Write-Err 'vsccc.ps1: the Command Code API key is not configured'
+                Write-Err "vsccc.ps1: run './vsccc.ps1 up --api-key' to store it and authorize it"
                 exit 1
             }
         }

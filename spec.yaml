@@ -41,10 +41,26 @@ permissions:
       - "*.gallery.vsassets.io"
       - "*.vsassets.io"
 
-      # Command Code account, API, and sign-in landing page.
-      - commandcode.ai
-      - "*.commandcode.ai"
+      # Command Code API host. The API key is injected here by the proxy; no
+      # browser sign-in flow or its landing pages are needed.
       - api.commandcode.ai
+
+credentials:
+  # The Command Code API key authenticates the extension. The sbx proxy injects
+  # it into requests to api.commandcode.ai, so the real key stays on the host:
+  # the sandbox only ever sees the "proxy-managed" sentinel, and processes
+  # inside the sandbox cannot read the key. Store it once on the host with
+  # `sbx secret set commandcode` and authorize it; `./vsccc.sh up --api-key`
+  # does both in one step.
+  - service: commandcode
+    required: true
+    description: Command Code API key
+    apiKey:
+      name: COMMAND_CODE_API_KEY
+      proxyManaged: true
+      inject:
+        - domain: api.commandcode.ai
+          scheme: bearer
 
 sandbox:
   image: "${{ kit.args.baseImage }}"

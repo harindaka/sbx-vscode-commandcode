@@ -2,7 +2,7 @@
 # Start, stop, or remove a sandbox from this kit for the current directory.
 #
 # Usage:
-#   ./vsccc.sh up [--docker-base] [--local-kit PATH] [NAME] [WORKSPACE]
+#   ./vsccc.sh up [--api-key] [--docker-base] [--local-kit PATH] [NAME] [WORKSPACE]
 #   ./vsccc.sh down [NAME]
 #   ./vsccc.sh rm [NAME]
 #   ./vsccc.sh ls
@@ -18,6 +18,11 @@
 # base image (docker.io/sbx/shell-docker-image) instead of the default shell
 # image. Both only apply at creation: 'up' fails if the named sandbox already
 # exists, since attaching cannot change them.
+# Pass --api-key to 'up' to store the Command Code API key and authorize a new
+# sandbox to use it, or to rotate the key when the named sandbox already exists
+# (the proxy re-reads the stored key per request, so rotation needs no restart).
+# The key is kept on the host and injected into requests by the sbx proxy, so
+# processes inside the sandbox can never read it.
 set -euo pipefail
 
 kit_ref="ghcr.io/harindaka/sbx-vscode-commandcode:0.1.7"
@@ -27,9 +32,11 @@ shell_docker_image="docker.io/sbx/shell-docker-image:latest"
 
 docker_base=0
 local_kit=0
+api_key=0
 positional=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --api-key) api_key=1 ;;
         --docker-base) docker_base=1 ;;
         --local-kit)
             [ "$#" -ge 2 ] || {
@@ -63,6 +70,105 @@ sandbox_exists() {
     sbx ls -q | grep -qxF -- "$1"
 }
 
+secret_stored() {
+    sbx secret ls --service commandcode --json 2>/dev/null \
+        | grep -q '"name"[[:space:]]*:[[:space:]]*"commandcode"'
+}
+
+# sbx stores credential approvals in credentials.yaml. There is no non-interactive
+# sbx command to add one, so append the commandcode binding ourselves, keeping
+# any bindings already in the file. Path mirrors sbx's own resolution: an
+# absolute $XDG_CONFIG_HOME, then the home directory, then %APPDATA% on Windows.
+credentials_file() {
+    if [ -n "${XDG_CONFIG_HOME:-}" ] && [ "${XDG_CONFIG_HOME#/}" != "$XDG_CONFIG_HOME" ]; then
+        printf '%s/sbx/credentials.yaml\n' "$XDG_CONFIG_HOME"
+    elif [ -n "${HOME:-}" ]; then
+        printf '%s/.config/sbx/credentials.yaml\n' "$HOME"
+    elif [ -n "${APPDATA:-}" ]; then
+        printf '%s/sbx/credentials.yaml\n' "$APPDATA"
+    else
+        return 1
+    fi
+}
+
+binding_present() {
+    local file
+    file="$(credentials_file)" || return 1
+    [ -f "$file" ] || return 1
+    grep -qE '^[[:space:]]+commandcode:[[:space:]]*$' "$file" &&
+        grep -q 'api\.commandcode\.ai' "$file"
+}
+
+# Authorize the commandcode credential for api.commandcode.ai. Idempotent; keeps
+# existing bindings. Called only by 'up --api-key'.
+add_binding() {
+    local file
+    file="$(credentials_file)" || {
+        echo "vsccc.sh: cannot locate a config directory for sbx credentials.yaml" >&2
+        return 1
+    }
+    mkdir -p -- "$(dirname -- "$file")"
+    if [ ! -s "$file" ]; then
+        cat > "$file" <<'EOF'
+bindings:
+    commandcode:
+        apiKey:
+            domains:
+                - api.commandcode.ai
+EOF
+        return 0
+    fi
+    grep -qE '^[[:space:]]+commandcode:[[:space:]]*$' "$file" && return 0
+    local tmp
+    tmp="$(mktemp)"
+    if grep -qE '^bindings:[[:space:]]*\{\}[[:space:]]*$' "$file"; then
+        awk '
+            /^bindings:[[:space:]]*\{\}[[:space:]]*$/ {
+                print "bindings:"
+                print "    commandcode:"
+                print "        apiKey:"
+                print "            domains:"
+                print "                - api.commandcode.ai"
+                next
+            }
+            { print }
+        ' "$file" > "$tmp"
+    elif grep -qE '^bindings:[[:space:]]*$' "$file"; then
+        local indent p1 p2 p3 p4
+        indent="$(awk '
+            /^bindings:[[:space:]]*$/ { inb=1; next }
+            inb && /^[[:space:]]+[^[:space:]]/ { match($0, /^[[:space:]]+/); print RLENGTH; exit }
+        ' "$file")"
+        [ -n "$indent" ] || indent=4
+        p1="$(printf '%*s' "$indent" '')"
+        p2="$(printf '%*s' "$((indent * 2))" '')"
+        p3="$(printf '%*s' "$((indent * 3))" '')"
+        p4="$(printf '%*s' "$((indent * 4))" '')"
+        awk -v p1="$p1" -v p2="$p2" -v p3="$p3" -v p4="$p4" '
+            { print }
+            /^bindings:[[:space:]]*$/ && !done {
+                print p1 "commandcode:"
+                print p2 "apiKey:"
+                print p3 "domains:"
+                print p4 "- api.commandcode.ai"
+                done=1
+            }
+        ' "$file" > "$tmp"
+    else
+        {
+            printf '\n'
+            printf 'bindings:\n'
+            printf '    commandcode:\n'
+            printf '        apiKey:\n'
+            printf '            domains:\n'
+            printf '                - api.commandcode.ai\n'
+        } >> "$file"
+        return 0
+    fi
+    cat "$tmp" > "$file"
+    rm -f "$tmp"
+}
+
 open_vscode() {
     local host="$1" folder="$2"
     if ! command -v code >/dev/null 2>&1; then
@@ -90,6 +196,34 @@ esac
 
 case "$cmd" in
     up)
+        if [ "$api_key" = 1 ]; then
+            # 'up --api-key' on an existing sandbox rotates the key: the proxy
+            # re-reads the stored secret on every request, so a new key takes
+            # effect immediately without restarting or recreating the sandbox.
+            if sandbox_exists "$name"; then
+                if [ ! -t 0 ]; then
+                    echo "vsccc.sh: --api-key needs a terminal to read the new key" >&2
+                    echo "vsccc.sh: or update it with 'sbx secret set commandcode --force'" >&2
+                    exit 2
+                fi
+                sbx secret set commandcode --force
+                echo "vsccc.sh: rotated the Command Code API key for '$name'"
+                exit 0
+            fi
+            # New sandbox: reuse a stored key instead of asking again; only
+            # prompt when none is present, and never store the empty value a
+            # closed stdin yields.
+            if ! secret_stored; then
+                if [ ! -t 0 ]; then
+                    echo "vsccc.sh: no Command Code API key is stored" >&2
+                    echo "vsccc.sh: run './vsccc.sh up --api-key' from a terminal to enter it" >&2
+                    echo "vsccc.sh: or store it with 'sbx secret set commandcode'" >&2
+                    exit 2
+                fi
+                sbx secret set commandcode
+            fi
+            add_binding || exit 1
+        fi
         # --local-kit and --docker-base only take effect when the sandbox is
         # created. Attaching cannot apply them, so fail instead of ignoring them.
         if sandbox_exists "$name"; then
@@ -101,6 +235,14 @@ case "$cmd" in
                 [ "${#create_only[@]}" -eq 1 ] && verb=applies
                 echo "vsccc.sh: '$name' already exists; ${create_only[*]} only $verb when the sandbox is created" >&2
                 echo "vsccc.sh: remove it with './vsccc.sh rm $name' to recreate it" >&2
+                exit 1
+            fi
+        else
+            # The API key is the only way in: the browser sign-in flow is not
+            # provisioned, so a sandbox created without it cannot authenticate.
+            if ! secret_stored || ! binding_present; then
+                echo "vsccc.sh: the Command Code API key is not configured" >&2
+                echo "vsccc.sh: run './vsccc.sh up --api-key' to store it and authorize it" >&2
                 exit 1
             fi
         fi
