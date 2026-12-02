@@ -18,11 +18,13 @@
 # base image (docker.io/sbx/shell-docker-image) instead of the default shell
 # image. Both only apply at creation: 'up' fails if the named sandbox already
 # exists, since attaching cannot change them.
-# Pass --api-key to 'up' to store the Command Code API key and authorize a new
-# sandbox to use it, or to rotate the key when the named sandbox already exists
-# (the proxy re-reads the stored key per request, so rotation needs no restart).
-# The key is kept on the host and injected into requests by the sbx proxy, so
-# processes inside the sandbox can never read it.
+# 'up' reuses a stored Command Code API key, prompting for it the first time so
+# the sandbox can always authenticate. Pass --api-key to supply a new key and
+# overwrite the stored one: on a new sandbox it is stored and authorized, and on
+# an existing sandbox it rotates the key (the proxy re-reads the stored key per
+# request, so rotation needs no restart). The key is kept on the host and
+# injected into requests by the sbx proxy, so processes inside the sandbox can
+# never read it.
 set -euo pipefail
 
 kit_ref="ghcr.io/harindaka/sbx-vscode-commandcode:0.1.8"
@@ -73,6 +75,29 @@ sandbox_exists() {
 secret_stored() {
     sbx secret ls --service commandcode --json 2>/dev/null \
         | grep -q '"name"[[:space:]]*:[[:space:]]*"commandcode"'
+}
+
+# Read the API key from the terminal ourselves rather than letting 'sbx secret
+# set' prompt, because an empty entry at its prompt still overwrites the stored
+# key with an empty value. Always overwrite: '--api-key' means "use this key".
+store_api_key() {
+    local key err
+    printf 'Command Code API key: ' >&2
+    IFS= read -rs key || true
+    printf '\n' >&2
+    # Drop stray whitespace/newlines pasted along with the key.
+    key="$(printf '%s' "$key" | tr -d '\r\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    if [ -z "$key" ]; then
+        echo "vsccc.sh: no key entered; the stored key is unchanged" >&2
+        return 1
+    fi
+    # 'sbx secret set' prints its own prompt and status to stderr even when the
+    # value arrives on stdin, so capture that and only surface it on failure.
+    if ! err="$(printf '%s' "$key" | sbx secret set commandcode --force 2>&1 >/dev/null)"; then
+        [ -n "$err" ] && printf '%s\n' "$err" >&2
+        return 1
+    fi
+    echo "vsccc.sh: stored the Command Code API key" >&2
 }
 
 # sbx stores credential approvals in credentials.yaml. There is no non-interactive
@@ -196,33 +221,27 @@ esac
 
 case "$cmd" in
     up)
+        # --api-key means "here is a new key": always take the one supplied now
+        # and overwrite the stored value, for creation or rotation. A bare 'up'
+        # reuses a stored key, and prompts only when none is configured yet.
+        need_key=0
         if [ "$api_key" = 1 ]; then
-            # 'up --api-key' on an existing sandbox rotates the key: the proxy
-            # re-reads the stored secret on every request, so a new key takes
-            # effect immediately without restarting or recreating the sandbox.
-            if sandbox_exists "$name"; then
-                if [ ! -t 0 ]; then
-                    echo "vsccc.sh: --api-key needs a terminal to read the new key" >&2
-                    echo "vsccc.sh: or update it with 'sbx secret set commandcode --force'" >&2
-                    exit 2
+            need_key=1
+        elif ! secret_stored; then
+            need_key=1
+        fi
+        if [ "$need_key" = 1 ]; then
+            if [ ! -t 0 ]; then
+                if [ "$api_key" = 1 ]; then
+                    echo "vsccc.sh: --api-key needs a terminal to read the key" >&2
+                    echo "vsccc.sh: or store it with 'sbx secret set commandcode --force'" >&2
+                else
+                    echo "vsccc.sh: no Command Code API key is stored and no terminal is available to prompt" >&2
+                    echo "vsccc.sh: store it first with 'sbx secret set commandcode'" >&2
                 fi
-                sbx secret set commandcode --force
-                echo "vsccc.sh: rotated the Command Code API key for '$name'"
-                exit 0
+                exit 2
             fi
-            # New sandbox: reuse a stored key instead of asking again; only
-            # prompt when none is present, and never store the empty value a
-            # closed stdin yields.
-            if ! secret_stored; then
-                if [ ! -t 0 ]; then
-                    echo "vsccc.sh: no Command Code API key is stored" >&2
-                    echo "vsccc.sh: run './vsccc.sh up --api-key' from a terminal to enter it" >&2
-                    echo "vsccc.sh: or store it with 'sbx secret set commandcode'" >&2
-                    exit 2
-                fi
-                sbx secret set commandcode
-            fi
-            add_binding || exit 1
+            store_api_key || exit 1
         fi
         # --local-kit and --docker-base only take effect when the sandbox is
         # created. Attaching cannot apply them, so fail instead of ignoring them.
@@ -237,13 +256,18 @@ case "$cmd" in
                 echo "vsccc.sh: remove it with './vsccc.sh rm $name' to recreate it" >&2
                 exit 1
             fi
+            # The proxy re-reads the stored key on every request, so an update
+            # applies to the running sandbox without a restart. Rotating is a
+            # pure update, so stop here instead of relaunching VS Code.
+            if [ "$api_key" = 1 ]; then
+                echo "vsccc.sh: rotated the Command Code API key for '$name'"
+                exit 0
+            fi
         else
-            # The API key is the only way in: the browser sign-in flow is not
-            # provisioned, so a sandbox created without it cannot authenticate.
-            if ! secret_stored || ! binding_present; then
-                echo "vsccc.sh: the Command Code API key is not configured" >&2
-                echo "vsccc.sh: run './vsccc.sh up --api-key' to store it and authorize it" >&2
-                exit 1
+            # Authorize the key. The approval lives in credentials.yaml and is
+            # only read when the sandbox is created, so it must exist by now.
+            if ! binding_present; then
+                add_binding || exit 1
             fi
         fi
         workspace="$(cd "$workspace" && pwd)"

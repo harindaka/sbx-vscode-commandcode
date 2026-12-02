@@ -18,11 +18,13 @@
 # base image (docker.io/sbx/shell-docker-image) instead of the default shell
 # image. Both only apply at creation: 'up' fails if the named sandbox already
 # exists, since attaching cannot change them.
-# Pass --api-key to 'up' to store the Command Code API key and authorize a new
-# sandbox to use it, or to rotate the key when the named sandbox already exists
-# (the proxy re-reads the stored key per request, so rotation needs no restart).
-# The key is kept on the host and injected into requests by the sbx proxy, so
-# processes inside the sandbox can never read it.
+# 'up' reuses a stored Command Code API key, prompting for it the first time so
+# the sandbox can always authenticate. Pass --api-key to supply a new key and
+# overwrite the stored one: on a new sandbox it is stored and authorized, and on
+# an existing sandbox it rotates the key (the proxy re-reads the stored key per
+# request, so rotation needs no restart). The key is kept on the host and
+# injected into requests by the sbx proxy, so processes inside the sandbox can
+# never read it.
 $ErrorActionPreference = 'Stop'
 
 $kitRef = 'ghcr.io/harindaka/sbx-vscode-commandcode:0.1.8'
@@ -90,6 +92,41 @@ function Test-SecretStored {
     $out = & sbx secret ls --service commandcode --json 2>$null
     if ($LASTEXITCODE -ne 0) { return $false }
     return (($out -join "`n") -match '"name"\s*:\s*"commandcode"')
+}
+
+# Read the API key from the terminal ourselves rather than letting 'sbx secret
+# set' prompt, because an empty entry at its prompt still overwrites the stored
+# key with an empty value. Returns the trimmed key, or '' when none was entered.
+function Read-ApiKey {
+    $secure = Read-Host -AsSecureString 'Command Code API key'
+    if (-not $secure) { return '' }
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+    try {
+        $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+    } finally {
+        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+    }
+    return ($plain -replace '\s', '')
+}
+
+# Store the supplied key, always overwriting: '--api-key' means "use this key".
+# Returns $false (leaving the stored key untouched) when no key was entered.
+function Set-ApiKey {
+    $key = Read-ApiKey
+    if (-not $key) {
+        Write-Err 'vsccc.ps1: no key entered; the stored key is unchanged'
+        return $false
+    }
+    # 'sbx secret set' prints its own prompt and status to stderr even when the
+    # value arrives on stdin, so capture both streams and only surface them on
+    # failure (where the diagnostic is the point).
+    $out = $key | & sbx secret set commandcode --force 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        if ($out) { Write-Err (($out | Out-String).TrimEnd()) }
+        return $false
+    }
+    Write-Err 'vsccc.ps1: stored the Command Code API key'
+    return $true
 }
 
 # sbx stores credential approvals in credentials.yaml. There is no
@@ -213,26 +250,12 @@ if ($cmd -in @('up', 'down', 'rm', 'ls')) {
 
 switch ($cmd) {
     'up' {
-        if ($apiKey) {
-            # 'up --api-key' on an existing sandbox rotates the key: the proxy
-            # re-reads the stored secret on every request, so a new key takes
-            # effect immediately without restarting or recreating the sandbox.
-            if (Test-SandboxExists $name) {
-                & sbx secret set commandcode --force
-                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-                Write-Host "vsccc.ps1: rotated the Command Code API key for '$name'"
-                exit 0
-            }
-            # New sandbox: reuse a stored key instead of asking again.
-            if (-not (Test-SecretStored)) {
-                & sbx secret set commandcode
-                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-                if (-not (Test-SecretStored)) {
-                    Write-Err 'vsccc.ps1: no Command Code API key was stored'
-                    exit 2
-                }
-            }
-            if (-not (Add-Binding)) { exit 1 }
+        # --api-key means "here is a new key": always take the one supplied now
+        # and overwrite the stored value, for creation or rotation. A bare 'up'
+        # reuses a stored key, and prompts only when none is configured yet.
+        $needKey = $apiKey -or (-not (Test-SecretStored))
+        if ($needKey) {
+            if (-not (Set-ApiKey)) { exit 1 }
         }
         # --local-kit and --docker-base only take effect when the sandbox is
         # created. Attaching cannot apply them, so fail instead of ignoring them.
@@ -246,13 +269,18 @@ switch ($cmd) {
                 Write-Err "vsccc.ps1: remove it with './vsccc.ps1 rm $name' to recreate it"
                 exit 1
             }
+            # The proxy re-reads the stored key on every request, so an update
+            # applies to the running sandbox without a restart. Rotating is a
+            # pure update, so stop here instead of relaunching VS Code.
+            if ($apiKey) {
+                Write-Host "vsccc.ps1: rotated the Command Code API key for '$name'"
+                exit 0
+            }
         } else {
-            # The API key is the only way in: the browser sign-in flow is not
-            # provisioned, so a sandbox created without it cannot authenticate.
-            if (-not (Test-SecretStored) -or -not (Test-BindingPresent)) {
-                Write-Err 'vsccc.ps1: the Command Code API key is not configured'
-                Write-Err "vsccc.ps1: run './vsccc.ps1 up --api-key' to store it and authorize it"
-                exit 1
+            # Authorize the key. The approval lives in credentials.yaml and is
+            # only read when the sandbox is created, so it must exist by now.
+            if (-not (Test-BindingPresent)) {
+                if (-not (Add-Binding)) { exit 1 }
             }
         }
         $resolved = (Resolve-Path -LiteralPath $workspace).Path

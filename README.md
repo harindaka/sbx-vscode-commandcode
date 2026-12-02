@@ -167,13 +167,25 @@ placed inside the sandbox. The kit declares the key as an sbx credential for
 outbound requests: the sandbox process sees only the fixed `proxy-managed`
 sentinel in its environment, and no process inside the sandbox can read the key.
 
-Store the key once on the host, then authorize it. `vsccc.sh up --api-key` does
-both in one step (it prompts for the key the first time and reuses the stored
-one after that):
+`vsccc.sh up` sets everything up. The first time, with no key stored yet, it
+prompts for the Command Code API key, stores it, authorizes it, and creates the
+sandbox:
+
+```sh
+./vsccc.sh up
+```
+
+Later `up` runs reuse the stored key and do not prompt. To supply a different key
+— a replacement, or to rotate an expired one — pass `--api-key`, which always
+prompts and overwrites the stored key:
 
 ```sh
 ./vsccc.sh up --api-key
 ```
+
+An empty entry at either prompt is rejected and leaves any stored key untouched.
+The key is read without echoing and handed to `sbx` on standard input, so it
+never appears in shell history or process arguments.
 
 The equivalent with plain `sbx`:
 
@@ -189,8 +201,8 @@ for this service is authorized without asking again.
 
 Two consequences of the proxy-managed design:
 
-- Authorization happens once per host. `--api-key` writes the approval itself, so
-  it works unattended; plain `sbx create` needs the one interactive approval.
+- Authorization happens once per host. `vsccc.sh up` (or `--api-key`) writes the
+  approval itself; plain `sbx create` asks for the one interactive approval.
 - The approval is read when the sandbox is created, so it must exist before then.
   The key itself is read on every request, so it can change later — see below.
 
@@ -214,9 +226,10 @@ sbx secret set commandcode --force   # prompts for the new key
 The next request the extension makes uses the new key. `--force` is what allows
 the overwrite; without it `sbx` asks for confirmation, and refuses non-interactively.
 
-If you run `up` without `--api-key` and the key or its approval is missing, the
-helper stops instead of creating a sandbox that cannot authenticate. Store the
-key ahead of time with `sbx secret set commandcode` to skip the prompt.
+For unattended use (CI, no terminal), `up` cannot prompt: store the key first
+with `sbx secret set commandcode` and write the approval (`./vsccc.sh up --api-key`
+does both when run once interactively). A terminal-less `up` with no stored key
+stops with a message rather than creating a sandbox that cannot authenticate.
 
 ### Full Access mode
 
@@ -307,9 +320,10 @@ Usage (the same for both; `vsccc.ps1` mirrors `vsccc.sh`):
 ```
 
 Defaults: `NAME=command-code-agent`, `WORKSPACE=$PWD`, and the kit reference
-matching this release. `--api-key` stores the Command Code API key (prompting if
-none is stored) and authorizes a new sandbox; on an existing sandbox it rotates
-the key instead; see [API key](#api-key) and [Rotating the key](#rotating-the-key).
+matching this release. `up` prompts for the Command Code API key the first time
+and reuses it after; pass `--api-key` to supply a new key (on an existing sandbox
+it rotates the key instead of recreating); see [API key](#api-key) and
+[Rotating the key](#rotating-the-key).
 `--docker-base` creates the sandbox on the isolated Docker
 Engine base image. `--local-kit PATH` runs the kit from a local checkout instead
 of the registry. `--docker-base` and `--local-kit` are creation-time only: if the
