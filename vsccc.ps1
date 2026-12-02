@@ -3,9 +3,12 @@
 #
 # Usage:
 #   ./vsccc.ps1 up [--api-key] [--docker-base] [--local-kit PATH] [NAME] [WORKSPACE]
+#   ./vsccc.ps1 open [DIR]                     # open DIR in a sandbox named after it
 #   ./vsccc.ps1 down [NAME]
 #   ./vsccc.ps1 rm [NAME]
 #   ./vsccc.ps1 ls
+#   ./vsccc.ps1 install [--from URL]         # add "Open in VSCCC Sandbox" to the file explorer
+#   ./vsccc.ps1 uninstall                     # remove it again
 #
 # 'up' is idempotent: one launch creates the sandbox or attaches to it (and
 # starts it if it is stopped), then connects VS Code Desktop with the sandbox's
@@ -40,6 +43,7 @@ function Write-Err {
 $dockerBase = $false
 $localKit = $false
 $apiKey = $false
+$fromUrl = ''
 $positional = [System.Collections.Generic.List[string]]::new()
 for ($i = 0; $i -lt $args.Count; $i++) {
     $arg = $args[$i]
@@ -47,6 +51,15 @@ for ($i = 0; $i -lt $args.Count; $i++) {
         $apiKey = $true
     } elseif ($arg -eq '--docker-base') {
         $dockerBase = $true
+    } elseif ($arg -eq '--from') {
+        if ($i + 1 -ge $args.Count) {
+            Write-Err 'vsccc.ps1: --from needs a URL'
+            exit 2
+        }
+        $fromUrl = $args[$i + 1]
+        $i++
+    } elseif ($arg -like '--from=*') {
+        $fromUrl = $arg.Substring('--from='.Length)
     } elseif ($arg -eq '--local-kit') {
         if ($i + 1 -ge $args.Count) {
             Write-Err 'vsccc.ps1: --local-kit needs a path to a local kit'
@@ -225,6 +238,194 @@ function Open-VSCode {
     exit $codeExit
 }
 
+# Sandbox name for a directory: 'vsccc-<slug>-<hash>'. The hash keeps projects
+# that share a basename in different parents apart, so the menu entry always
+# reopens the folder that was clicked and never someone else's sandbox.
+function Get-SandboxName {
+    param([string]$Dir)
+    $resolved = (Resolve-Path -LiteralPath $Dir).Path
+    $leaf = Split-Path -Leaf $resolved
+    $slug = ($leaf.ToLower() -replace '[^a-z0-9]+', '-').Trim('-')
+    $slug = $slug.Substring(0, [Math]::Min(24, $slug.Length))
+    if (-not $slug) { $slug = 'workspace' }
+    $sha = [System.Security.Cryptography.SHA1]::Create()
+    $bytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($resolved.ToLower()))
+    $hash = [BitConverter]::ToString($bytes).Replace('-', '').Substring(0, 6).ToLower()
+    return "vsccc-$slug-$hash"
+}
+
+# Folder holding the installed copy of this script and the launcher.
+function Get-DataDir {
+    $base = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } elseif ($env:XDG_DATA_HOME) { $env:XDG_DATA_HOME } else { Join-Path $env:USERPROFILE 'AppData\Local' }
+    return (Join-Path $base 'vsccc')
+}
+
+# Explorer invokes the launcher with %V (the folder the menu was opened in) or
+# %1 (a selected folder). The launcher runs the installed helper through
+# PowerShell, in a new window, because the first 'up' prompts for the API key.
+function Write-Launcher {
+    param([string]$Dest)
+    $body = @'
+param([string]$Target)
+$ErrorActionPreference = 'Stop'
+$here = Split-Path -Parent $PSCommandPath
+if (-not $Target) { exit 1 }
+if (-not (Test-Path -LiteralPath $Target -PathType Container)) {
+    $Target = Split-Path -Parent $Target
+}
+$helper = Join-Path $here 'vsccc.ps1'
+$cmdline = '-NoProfile -ExecutionPolicy Bypass -File "{0}" open "{1}"' -f $helper, $Target
+Start-Process -FilePath 'pwsh' -ArgumentList $cmdline -WorkingDirectory $Target
+'@
+    Set-Content -LiteralPath $Dest -Value $body -Encoding utf8NoBOM
+}
+
+function Write-ExplorerMenu {
+    param([string]$Launcher)
+    $root = 'HKCU:\Software\Classes\Directory\shell\VSCCCSandbox'
+    New-Item -Path $root -Force | Out-Null
+    New-ItemProperty -Path $root -Name '(Default)' -Value 'Open in VSCCC Sandbox' -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $root -Name 'Icon' -Value 'shell32.dll,14' -PropertyType String -Force | Out-Null
+    New-Item -Path "$root\command" -Force | Out-Null
+    New-ItemProperty -Path "$root\command" -Name '(Default)' -PropertyType String -Force `
+        -Value "pwsh -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Launcher`" `"%1`""
+    # Also offer it on a folder inside an already-open window (background).
+    $bg = 'HKCU:\Software\Classes\Directory\Background\shell\VSCCCSandbox'
+    New-Item -Path $bg -Force | Out-Null
+    New-ItemProperty -Path $bg -Name '(Default)' -Value 'Open in VSCCC Sandbox' -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $bg -Name 'Icon' -Value 'shell32.dll,14' -PropertyType String -Force | Out-Null
+    New-Item -Path "$bg\command" -Force | Out-Null
+    New-ItemProperty -Path "$bg\command" -Name '(Default)' -PropertyType String -Force `
+        -Value "pwsh -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Launcher`" `"%V`""
+}
+
+# Folder on PATH that holds the 'vsccc' command shim.
+function Get-BinDir {
+    return (Join-Path (Get-DataDir) 'bin')
+}
+
+# Read the user's Path without expanding %VAR% references, so writing it back
+# does not clobber them. Machine and user Path are separate registry values.
+function Get-UserPath {
+    $value = Get-ItemProperty -Path 'HKCU:\Environment' -Name Path -ErrorAction SilentlyContinue
+    if ($null -eq $value) { return '' }
+    return [string]$value.Path
+}
+
+function Set-UserPath {
+    param([string]$Value)
+    if (-not (Test-Path -LiteralPath 'HKCU:\Environment')) {
+        New-Item -Path 'HKCU:\Environment' -Force | Out-Null
+    }
+    New-ItemProperty -Path 'HKCU:\Environment' -Name Path -Value $Value -PropertyType ExpandString -Force | Out-Null
+    # Broadcast WM_SETTINGCHANGE so new shells see it without a re-login.
+    if (-not ('Win32.NativeMethods' -as [type])) {
+        Add-Type -Namespace Win32 -Name NativeMethods -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Auto)]
+public static extern System.IntPtr SendMessageTimeout(System.IntPtr hWnd, uint Msg, System.UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out System.UIntPtr lpdwResult);
+'@
+    }
+    $result = [System.UIntPtr]::Zero
+    [void][Win32.NativeMethods]::SendMessageTimeout([System.IntPtr]0xffff, 0x1A, [System.UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result)
+}
+
+# 'vsccc.cmd' is what cmd.exe and Explorer resolve from PATH; PowerShell also
+# finds the .ps1 next to it when called as 'vsccc'.
+function Write-CmdShim {
+    param([string]$Dest, [string]$Helper)
+    $body = @"
+@echo off
+pwsh -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" %*
+"@
+    Set-Content -LiteralPath $Dest -Value ($body -replace '%HELPER%', $Helper) -Encoding ascii
+}
+
+function Install-PathShim {
+    param([string]$Data)
+    $bin = Get-BinDir
+    New-Item -ItemType Directory -Force -Path $bin | Out-Null
+    Write-CmdShim (Join-Path $bin 'vsccc.cmd') (Join-Path $Data 'vsccc.ps1')
+    $userPath = Get-UserPath
+    $parts = @($userPath -split ';' | Where-Object { $_ -ne '' })
+    if ($parts -notcontains $bin) {
+        $joined = if ($userPath -and $userPath.TrimEnd(';')) { "$($userPath.TrimEnd(';'));$bin" } else { $bin }
+        Set-UserPath $joined
+        Write-Host "vsccc.ps1: added $bin to the user Path"
+    } else {
+        Write-Host "vsccc.ps1: $bin is already on the user Path"
+    }
+}
+
+function Remove-PathShim {
+    $bin = Get-BinDir
+    $userPath = Get-UserPath
+    if ($userPath) {
+        $kept = @($userPath -split ';' | Where-Object { $_ -ne '' -and $_ -ne $bin })
+        if ($kept.Count -ne @($userPath -split ';' | Where-Object { $_ -ne '' }).Count) {
+            Set-UserPath ($kept -join ';')
+            Write-Host "vsccc.ps1: removed $bin from the user Path"
+        }
+    }
+}
+
+function Install-Menu {
+    $src = $PSCommandPath
+    $data = Get-DataDir
+    New-Item -ItemType Directory -Force -Path $data | Out-Null
+    $dest = Join-Path $data 'vsccc.ps1'
+    if ($src -and (Test-Path -LiteralPath $src)) {
+        # Re-running install from the installed copy is how an update is applied
+        # after a newer helper is downloaded, but copying the file onto itself
+        # fails.
+        if ([System.IO.Path]::GetFullPath($src) -ne [System.IO.Path]::GetFullPath($dest)) {
+            Copy-Item -LiteralPath $src -Destination $dest -Force
+        }
+    } else {
+        # Piped from the web (Invoke-Expression), so there is no file on disk to
+        # copy: fetch the script from the release instead.
+        $url = if ($fromUrl) { $fromUrl } else {
+            "https://github.com/harindaka/sbx-vscode-commandcode/releases/download/v$($kitRef -replace '.*:','')/vsccc.ps1"
+        }
+        Write-Host "vsccc.ps1: downloading $url"
+        $tmp = [System.IO.Path]::GetTempFileName()
+        try {
+            # -OutFile keeps the download byte-for-byte; Invoke-RestMethod strips
+            # the trailing newline.
+            Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing | Out-Null
+        } catch {
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+            Write-Err "vsccc.ps1: could not download $url"
+            Write-Err "vsccc.ps1: download vsccc.ps1 and run it, or pass --from URL"
+            exit 1
+        }
+        if (-not (Select-String -LiteralPath $tmp -Pattern 'function Install-Menu' -Quiet)) {
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+            Write-Err "vsccc.ps1: $url does not look like a vsccc.ps1 script"
+            exit 1
+        }
+        Copy-Item -LiteralPath $tmp -Destination $dest -Force
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    }
+    $launcher = Join-Path $data 'open-in-sandbox.ps1'
+    Write-Launcher $launcher
+    Write-ExplorerMenu $launcher
+    Install-PathShim $data
+    Write-Host "vsccc.ps1: added 'Open in VSCCC Sandbox' to the Explorer context menu"
+    Write-Host "vsccc.ps1: right-click a folder (or its empty background) to use it"
+}
+
+function Uninstall-Menu {
+    Remove-Item -Path 'HKCU:\Software\Classes\Directory\shell\VSCCCSandbox' -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -Path 'HKCU:\Software\Classes\Directory\Background\shell\VSCCCSandbox' -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-PathShim
+    $data = Get-DataDir
+    if (Test-Path -LiteralPath $data) {
+        Remove-Item -LiteralPath $data -Recurse -Force
+        Write-Host "vsccc.ps1: removed $data"
+    }
+    Write-Host "vsccc.ps1: removed the Explorer context menu entry"
+}
+
 function Show-Usage {
     $lines = @(Get-Content -LiteralPath $PSCommandPath)
     $out = [System.Collections.Generic.List[string]]::new()
@@ -237,6 +438,18 @@ function Show-Usage {
     }
     Write-Output ($out -join "`n")
     exit 2
+}
+
+# 'open DIR' behaves like 'up NAME WORKSPACE', with NAME derived from the folder.
+if ($cmd -eq 'open') {
+    $target = if ($positional.Count -ge 2) { $positional[1] } else { (Get-Location).Path }
+    if (-not (Test-Path -LiteralPath $target -PathType Container)) {
+        Write-Err "vsccc.ps1: not a directory: $target"
+        exit 2
+    }
+    $workspace = (Resolve-Path -LiteralPath $target).Path
+    $name = Get-SandboxName $workspace
+    $cmd = 'up'
 }
 
 if ($cmd -in @('up', 'down', 'rm', 'ls')) {
@@ -315,6 +528,12 @@ switch ($cmd) {
     'ls' {
         & sbx ls
         exit $LASTEXITCODE
+    }
+    'install' {
+        Install-Menu
+    }
+    'uninstall' {
+        Uninstall-Menu
     }
     default {
         Show-Usage

@@ -314,9 +314,12 @@ Usage (the same for both; `vsccc.ps1` mirrors `vsccc.sh`):
 
 ```sh
 ./vsccc.sh up [--api-key] [--docker-base] [--local-kit PATH] [NAME] [WORKSPACE]   # create/start and connect
+./vsccc.sh open [DIR]                              # open DIR in a sandbox named after it
 ./vsccc.sh down [NAME]                             # pause, keep state
 ./vsccc.sh rm [NAME]                               # delete the sandbox
 ./vsccc.sh ls                                      # list sandboxes
+./vsccc.sh install                                 # add "Open in VSCCC Sandbox" to the file explorer
+./vsccc.sh uninstall                               # remove it again
 ```
 
 Defaults: `NAME=command-code-agent`, `WORKSPACE=$PWD`, and the kit reference
@@ -332,6 +335,90 @@ named sandbox already exists, `up` fails and asks you to remove it first.
 They need `sbx` and the `code` CLI on `PATH` (see Prerequisites). On Windows that
 means the `code` CLI must resolve in PowerShell (the default install adds
 `bin\code.cmd` to `PATH`), and PowerShell 7 or later (`pwsh`).
+
+### File explorer "Open in VSCCC Sandbox"
+
+`install` adds an **Open in VSCCC Sandbox** entry to the file manager's context
+menu, so you can right-click a folder and open it in a sandbox without a
+terminal:
+
+```sh
+./vsccc.sh install     # or: ./vsccc.ps1 install
+```
+
+Installing straight from the Releases page works in one command too — when the
+script is piped rather than run from a file, `install` downloads a copy into the
+data directory itself:
+
+```sh
+curl -fsSL https://github.com/harindaka/sbx-vscode-commandcode/releases/latest/download/vsccc.sh | bash -s -- install
+```
+
+```powershell
+& ([scriptblock]::Create((iwr https://github.com/harindaka/sbx-vscode-commandcode/releases/latest/download/vsccc.ps1 -UseBasicParsing).Content)) install
+```
+
+The PowerShell form needs the `[scriptblock]::Create` wrapper, which is what lets
+it take the `install` argument; a bare `iwr ... | iex` cannot pass arguments. Both
+forms accept `--from URL` to install a different copy.
+
+`install` also puts the helper on your `PATH` as `vsccc`, so it can be run from
+any directory:
+
+| Platform | Command | PATH entry |
+| --- | --- | --- |
+| Linux | `~/.local/bin/vsccc` | symlink; `~/.local/bin` is on `PATH` in most distributions |
+| macOS | `~/.local/bin/vsccc` | symlink |
+| Windows | `vsccc.cmd` | `%LOCALAPPDATA%\vsccc\bin` appended to the user `Path` |
+
+`XDG_BIN_HOME` overrides the link location when set. If the chosen directory is
+not on `PATH`, `install` says so instead of guessing where to write. It never
+edits your shell profile, and it leaves any existing file or symlink named
+`vsccc` alone.
+
+It copies the helper to a per-user data directory, writes a launcher next to it,
+and registers the menu entry for the file managers it finds:
+
+| Platform | Where it appears |
+| --- | --- |
+| Linux | Nautilus/Nemo/Caja script, plus a Dolphin service menu |
+| macOS | Finder Quick Action (also in the Services menu) |
+| Windows | Explorer context menu on folders and folder backgrounds |
+
+The entry runs the equivalent of `./vsccc.sh open <folder>`, which starts or
+reconnects to a sandbox named `vsccc-<folder>-<hash>`. The hash is derived from
+the full path, so two projects that share a basename (`~/work/app` and
+`~/play/app`) get separate sandboxes, and clicking the same folder again reopens
+the sandbox it created. Because the first `up` prompts for the Command Code API
+key, the entry launches the helper in a terminal (or a PowerShell window on
+Windows) so the prompt can be answered.
+
+Remove it again with:
+
+```sh
+vsccc uninstall        # or: ./vsccc.sh uninstall
+```
+
+That removes the menu entry, the installed copy, the `vsccc` command and, on
+Windows, the `Path` entry. Restart the file manager afterwards so it reloads its
+context-menu plugins.
+
+To update an existing install, download the newer helper from the Releases page
+and run `install` again — it overwrites the installed copy, refreshes the
+launcher, and rewrites the menu entries in place. Updating replaces only the
+helper scripts; the sandboxes you created keep their state and their names.
+
+```sh
+curl -fsSL -o vsccc.sh \
+  https://github.com/harindaka/sbx-vscode-commandcode/releases/latest/download/vsccc.sh
+chmod +x vsccc.sh
+./vsccc.sh install
+```
+
+You can also run `install` from the installed copy itself
+(`~/.local/share/vsccc/vsccc.sh`, or `%LOCALAPPDATA%\vsccc\vsccc.ps1` on Windows),
+but it only re-registers the menu pointing at the version already installed;
+grabbing the new script first is what actually upgrades it.
 
 ## Publishing the kit
 
