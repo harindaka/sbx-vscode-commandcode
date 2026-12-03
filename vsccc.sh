@@ -12,7 +12,9 @@
 #
 # 'up' is idempotent: one launch creates the sandbox or attaches to it (and
 # starts it if it is stopped), then connects VS Code Desktop with the sandbox's
-# workspace open.
+# workspace open. 'up' also allows the kit's registry publisher in sbx: when
+# kit.allowedSources does not cover it, the publisher prefix (for this kit,
+# ghcr.io/harindaka/) is added without touching the other entries.
 #
 # Defaults: NAME=command-code-agent, WORKSPACE=$PWD,
 #           KIT=ghcr.io/harindaka/sbx-vscode-commandcode:0.2.1
@@ -205,6 +207,83 @@ EOF
     fi
     cat "$tmp" > "$file"
     rm -f "$tmp"
+}
+
+# Registry publisher prefix a kit reference is fetched from, e.g.
+# 'ghcr.io/harindaka/' for 'ghcr.io/harindaka/kit:1.2.3'. Prints nothing for a
+# local path or a reference sbx does not resolve through kit.allowedSources.
+kit_source_prefix() {
+    local ref registry path
+    ref="${1%%@*}"
+    case "$ref" in
+        /*|./*|../*|~*|*\\*|file://*|oci://*|[A-Za-z]:*) return 0 ;;
+    esac
+    case "$ref" in
+        */*) ;;
+        *) return 0 ;;
+    esac
+    registry="${ref%%/*}"
+    case "$registry" in
+        *.*|*:*|localhost) ;;
+        *) return 0 ;;
+    esac
+    path="${ref#*/}"
+    case "$path" in
+        */*) printf '%s/%s/\n' "$registry" "${path%%/*}" ;;
+        *) printf '%s/\n' "$registry" ;;
+    esac
+}
+
+# kit.allowedSources entries, one per line. Fails when the setting cannot be read.
+allowed_sources() {
+    local value
+    value="$(sbx settings get kit.allowedSources 2>/dev/null)" || return 1
+    printf '%s' "$value" | tr -d '\n' \
+        | sed 's/^[[:space:]]*\[//; s/\][[:space:]]*$//' \
+        | tr ',' '\n' \
+        | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//' \
+        | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' \
+        | sed '/^$/d'
+}
+
+# Add the kit's registry publisher prefix to kit.allowedSources when it is
+# missing, so 'sbx run' does not refuse to resolve the kit. Idempotent; keeps
+# any existing policy, including a '*' wildcard, and existing entries.
+ensure_allowed_source() {
+    local ref prefix entries entry json sep set_out
+    ref="$1"
+    prefix="$(kit_source_prefix "$ref")"
+    [ -n "$prefix" ] || return 0
+    entries="$(allowed_sources)" || return 0
+    while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        if [ "$entry" = '*' ]; then
+            return 0
+        fi
+        case "$ref" in
+            "$entry"*) return 0 ;;
+        esac
+    done <<EOF
+$entries
+EOF
+    json=""
+    sep=""
+    while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        json="$json$sep\"$entry\""
+        sep=","
+    done <<EOF
+$entries
+EOF
+    json="[${json}${sep}\"${prefix}\"]"
+    if set_out="$(sbx settings set kit.allowedSources "$json" 2>&1)"; then
+        echo "vsccc: added $prefix to kit.allowedSources" >&2
+    else
+        echo "vsccc: could not add $prefix to kit.allowedSources" >&2
+        echo "vsccc: an administrator policy may forbid it; 'sbx run' reports if the kit cannot be resolved" >&2
+        [ -z "$set_out" ] || printf '%s\n' "$set_out" >&2
+    fi
+    return 0
 }
 
 open_vscode() {
@@ -770,6 +849,10 @@ case "$cmd" in
             if ! binding_present; then
                 add_binding || exit 1
             fi
+        fi
+        # A local checkout is not governed by kit.allowedSources.
+        if [ "$local_kit" = 0 ]; then
+            ensure_allowed_source "$kit_ref"
         fi
         workspace="$(cd "$workspace" && pwd)"
         kit_args=()

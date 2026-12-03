@@ -23,12 +23,14 @@ see [The `vsccc` helper](#the-vsccc-helper).
   sbx setup ssh
   ```
 
-- The kit's registry allowed as a kit source. If a run fails with a message like
-  `kit "ghcr.io/harindaka/sbx-vscode-commandcode:0.2.1" cannot be installed —
-  its source is not in your allowlist`, add GHCR to the policy once:
+- The kit's registry allowed as a kit source. sbx only allows `docker.io/` and
+  `dhi.io/` by default, so the kit's publisher must be added. `vsccc up` does it
+  for you: when `kit.allowedSources` does not cover the kit, it adds
+  `ghcr.io/harindaka/` and leaves the other entries alone. With plain `sbx run`
+  against the registry, add it once yourself:
 
   ```sh
-  sbx settings set kit.allowedSources '["docker.io/","ghcr.io/harindaka/"]'
+  sbx settings set kit.allowedSources '["docker.io/","dhi.io/","ghcr.io/harindaka/"]'
   ```
 
   Alternatively, skip the registry and run the kit from a local checkout with

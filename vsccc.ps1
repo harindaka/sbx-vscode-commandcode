@@ -12,7 +12,9 @@
 #
 # 'up' is idempotent: one launch creates the sandbox or attaches to it (and
 # starts it if it is stopped), then connects VS Code Desktop with the sandbox's
-# workspace open.
+# workspace open. 'up' also allows the kit's registry publisher in sbx: when
+# kit.allowedSources does not cover it, the publisher prefix (for this kit,
+# ghcr.io/harindaka/) is added without touching the other entries.
 #
 # Defaults: NAME=command-code-agent, WORKSPACE=$PWD,
 #           KIT=ghcr.io/harindaka/sbx-vscode-commandcode:0.2.1
@@ -220,6 +222,71 @@ function Add-Binding {
     $sep = if ($text.EndsWith("`n")) { '' } else { "`n" }
     [System.IO.File]::WriteAllText($file, $text + $sep + "`n" + $block)
     return $true
+}
+
+# Registry publisher prefix a kit reference is fetched from, e.g.
+# 'ghcr.io/harindaka/' for 'ghcr.io/harindaka/kit:1.2.3'. Returns '' for a local
+# path or a reference sbx does not resolve through kit.allowedSources.
+function Get-KitSourcePrefix {
+    param([string]$Ref)
+    $ref = $Ref -replace '@.*$', ''
+    if ($ref -match '^(/|\./|\.\./|~|file://|oci://|[A-Za-z]:)') { return '' }
+    if ($ref.Contains('\') -or -not $ref.Contains('/')) { return '' }
+    $registry = $ref.Split('/')[0]
+    if (-not ($registry.Contains('.') -or $registry.Contains(':') -or $registry -eq 'localhost')) { return '' }
+    $path = $ref.Substring($registry.Length + 1)
+    $slash = $path.IndexOf('/')
+    if ($slash -ge 0) { return "$registry/$($path.Substring(0, $slash))/" }
+    return "$registry/"
+}
+
+# Add the kit's registry publisher prefix to kit.allowedSources when it is
+# missing, so 'sbx run' does not refuse to resolve the kit. Idempotent; keeps
+# any existing policy, including a '*' wildcard, and existing entries.
+function Confirm-AllowedSource {
+    param([string]$Ref)
+    $prefix = Get-KitSourcePrefix $Ref
+    if (-not $prefix) { return }
+    # The plain format prints the JSON array on one line, so no JSON parser is
+    # needed to read entries back out.
+    $out = & sbx settings get kit.allowedSources 2>$null
+    if ($LASTEXITCODE -ne 0) { return }
+    $text = (@($out) -join '')
+    if ($text -notmatch '^\s*\[') { return }
+    $inner = $text -replace '^\s*\[', '' -replace '\]\s*$', ''
+    $allowed = @($inner -split ',' | ForEach-Object { ($_ -replace '"', '').Trim() } |
+        Where-Object { $_ -ne '' })
+    foreach ($entry in $allowed) {
+        if ($entry -eq '*') { return }
+        if ($Ref.StartsWith($entry, [System.StringComparison]::Ordinal)) { return }
+    }
+    $json = '["' + ((@($allowed) + @($prefix)) -join '","') + '"]'
+    # Build the native command line ourselves: PowerShell's argument passing
+    # strips the double quotes JSON needs on 5.1, and re-escapes them on 7.3+.
+    $exitCode = $null
+    $setOut = ''
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = (Get-Command sbx -ErrorAction SilentlyContinue).Source
+        if (-not $psi.FileName) { $psi.FileName = 'sbx' }
+        $psi.Arguments = 'settings set kit.allowedSources "' + ($json -replace '(\\*)"', '$1$1\"') + '"'
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $setOut = @($proc.StandardOutput.ReadToEnd(), $proc.StandardError.ReadToEnd()) -join ''
+        $proc.WaitForExit()
+        $exitCode = $proc.ExitCode
+    } catch {
+        $setOut = $_.Exception.Message
+    }
+    if ($exitCode -eq 0) {
+        Write-Err "vsccc: added $prefix to kit.allowedSources"
+    } else {
+        Write-Err "vsccc: could not add $prefix to kit.allowedSources"
+        Write-Err "vsccc: an administrator policy may forbid it; 'sbx run' reports if the kit cannot be resolved"
+        if ($setOut) { Write-Err $setOut.TrimEnd() }
+    }
 }
 
 function Open-VSCode {
@@ -509,6 +576,8 @@ switch ($cmd) {
                 if (-not (Add-Binding)) { exit 1 }
             }
         }
+        # A local checkout is not governed by kit.allowedSources.
+        if (-not $localKit) { Confirm-AllowedSource $kitRef }
         $resolved = (Resolve-Path -LiteralPath $workspace).Path
         $kitArgs = @()
         if ($dockerBase) {
