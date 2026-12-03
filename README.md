@@ -144,8 +144,8 @@ folder, so the prompt does not return for that sandbox.
 The kit preinstalls `commandcode.commandcode-vscode` into
 `~/.vscode-server/extensions`, so the extension is available in the remote
 window without a separate install. The checked-in spec resolves `latest` when
-each sandbox is created; `publish.sh` replaces that with the newest Marketplace
-version at publish time, so a published artifact is reproducible.
+each sandbox is created; the publish script replaces that with the newest
+Marketplace version at publish time, so a published artifact is reproducible.
 
 Pass the kit argument to track the newest version in a published sandbox, or to
 pin a specific one:
@@ -441,24 +441,27 @@ version in the staged spec, bumps `VERSION`, updates the reference in `vsccc.sh`
 `vX.Y.Z`, and finally creates a GitHub release for that tag with both helpers
 attached (see [The `vsccc` helper](#the-vsccc-helper)).
 
-It needs a clean working tree (apart from `VERSION` and `publish.sh`, which it
-manages) and registry credentials. If it cannot find GHCR credentials in the
-Docker config, it runs `docker login ghcr.io` when the Docker CLI is available;
-you can also log in ahead of time with `docker login ghcr.io`, `sbx login`, or
-`sbx secret set --registry ghcr.io`. Set `KIT_IMAGE` to push somewhere else and
-`KIT_SIGN=1` for keyless Sigstore signing. Make the GHCR package public in its
-settings if others should pull it without credentials. Every push also attaches
-SLSA provenance.
+Windows PowerShell 5.1 or 7+ users can run `./publish.ps1` instead; it is a port
+of `publish.sh` with the same arguments, environment variables, and steps. It
+does not need `jq` or `curl`, since it uses PowerShell's built-in JSON and HTTP
+support.
+
+It needs a clean working tree (apart from `VERSION` and the publish scripts,
+which it manages) and registry credentials. If it cannot find GHCR credentials
+in the Docker config, it runs `docker login ghcr.io` when the Docker CLI is
+available; you can also log in ahead of time with `docker login ghcr.io`,
+`sbx login`, or `sbx secret set --registry ghcr.io`. Set `KIT_IMAGE` to push
+somewhere else and `KIT_SIGN=1` for keyless Sigstore signing. Make the GHCR
+package public in its settings if others should pull it without credentials.
+Every push also attaches SLSA provenance.
 
 The GitHub release needs a token with `Contents: write` for this repo. Set
-`GH_TOKEN` or `GITHUB_TOKEN`; otherwise `publish.sh` reads one from the git
-credential helper for `github.com`. Creating the release requires `jq` on
-`PATH`. Skip it with `SKIP_RELEASE=1`, or recreate it for an already published
-tag without re-pushing the kit:
-
-```sh
-RELEASE_ONLY=v0.1.4 ./publish.sh
-```
+`GH_TOKEN` or `GITHUB_TOKEN`; otherwise the script reads one from the git
+credential helper for `github.com`. `publish.sh` requires `jq` on `PATH` to
+create the release; `publish.ps1` does not. Skip it with `SKIP_RELEASE=1`, or
+recreate it for an already published tag without re-pushing the kit using
+`RELEASE_ONLY=v0.1.4 ./publish.sh` (`$env:RELEASE_ONLY = 'v0.1.4'; ./publish.ps1`
+on Windows).
 
 Manual equivalent:
 

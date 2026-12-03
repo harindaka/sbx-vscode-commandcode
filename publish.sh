@@ -269,7 +269,7 @@ fi
 
 # Allow the release-managed files to be dirty; everything else must be committed.
 dirty="$(git status --porcelain --untracked-files=all \
-    | grep -vE '^(\?\?|A |M | M|MM) (VERSION|publish\.sh)$' || true)"
+    | grep -vE '^(\?\?|A |M | M|MM) (VERSION|publish\.sh|publish\.ps1)$' || true)"
 if [ -n "$dirty" ]; then
     printf 'publish.sh: working tree is not clean; commit or stash first:\n%s\n' "$dirty" >&2
     exit 1
