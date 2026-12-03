@@ -260,6 +260,14 @@ function Get-DataDir {
     return (Join-Path $base 'vsccc')
 }
 
+# PowerShell executable for the generated launcher and shims: prefer PowerShell
+# 7 (pwsh), fall back to Windows PowerShell, so 'install' works whichever one the
+# machine has. The helper itself runs under either.
+function Get-PowerShellExe {
+    if (Get-Command pwsh -ErrorAction SilentlyContinue) { return 'pwsh' }
+    return 'powershell'
+}
+
 # Explorer invokes the launcher with %V (the folder the menu was opened in) or
 # %1 (a selected folder). The launcher runs the installed helper through
 # PowerShell, in a new window, because the first 'up' prompts for the API key.
@@ -275,20 +283,24 @@ if (-not (Test-Path -LiteralPath $Target -PathType Container)) {
 }
 $helper = Join-Path $here 'vsccc.ps1'
 $cmdline = '-NoProfile -ExecutionPolicy Bypass -File "{0}" open "{1}"' -f $helper, $Target
-Start-Process -FilePath 'pwsh' -ArgumentList $cmdline -WorkingDirectory $Target
+Start-Process -FilePath '%PWSH%' -ArgumentList $cmdline -WorkingDirectory $Target
 '@
-    Set-Content -LiteralPath $Dest -Value $body -Encoding utf8NoBOM
+    $body = $body -replace '%PWSH%', (Get-PowerShellExe)
+    # File.WriteAllText defaults to UTF-8 without a BOM and works on PowerShell
+    # 5.1 too, unlike Set-Content -Encoding utf8NoBOM which needs PowerShell 7.
+    [System.IO.File]::WriteAllText($Dest, $body, (New-Object System.Text.UTF8Encoding($false)))
 }
 
 function Write-ExplorerMenu {
     param([string]$Launcher)
+    $ps = Get-PowerShellExe
     $root = 'HKCU:\Software\Classes\Directory\shell\VSCCCSandbox'
     New-Item -Path $root -Force | Out-Null
     New-ItemProperty -Path $root -Name '(Default)' -Value 'Open in VSCCC Sandbox' -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $root -Name 'Icon' -Value 'shell32.dll,14' -PropertyType String -Force | Out-Null
     New-Item -Path "$root\command" -Force | Out-Null
     New-ItemProperty -Path "$root\command" -Name '(Default)' -PropertyType String -Force `
-        -Value "pwsh -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Launcher`" `"%1`""
+        -Value "$ps -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Launcher`" `"%1`""
     # Also offer it on a folder inside an already-open window (background).
     $bg = 'HKCU:\Software\Classes\Directory\Background\shell\VSCCCSandbox'
     New-Item -Path $bg -Force | Out-Null
@@ -296,7 +308,7 @@ function Write-ExplorerMenu {
     New-ItemProperty -Path $bg -Name 'Icon' -Value 'shell32.dll,14' -PropertyType String -Force | Out-Null
     New-Item -Path "$bg\command" -Force | Out-Null
     New-ItemProperty -Path "$bg\command" -Name '(Default)' -PropertyType String -Force `
-        -Value "pwsh -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Launcher`" `"%V`""
+        -Value "$ps -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Launcher`" `"%V`""
 }
 
 # Folder on PATH that holds the 'vsccc' command shim.
@@ -335,9 +347,10 @@ function Write-CmdShim {
     param([string]$Dest, [string]$Helper)
     $body = @"
 @echo off
-pwsh -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" %*
+%PWSH% -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" %*
 "@
-    Set-Content -LiteralPath $Dest -Value ($body -replace '%HELPER%', $Helper) -Encoding ascii
+    $body = $body -replace '%PWSH%', (Get-PowerShellExe) -replace '%HELPER%', $Helper
+    Set-Content -LiteralPath $Dest -Value $body -Encoding ascii
 }
 
 function Install-PathShim {

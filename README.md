@@ -278,7 +278,8 @@ These wrap the matching `sbx` commands (`sbx stop`, `sbx run -d --name`, and
 ## The `vsccc` helper
 
 `vsccc` is an optional convenience command with identical behavior on
-Linux, macOS, and Windows (PowerShell 7+). It is not required — every step above
+Linux, macOS, and Windows (Windows PowerShell 5.1 or PowerShell 7+). It is not
+required — every step above
 can be done with plain `sbx` and `code` commands — but it bundles the common
 flow into one command: `sbx run --name` creates the sandbox, attaches to it, or
 starts it when it is stopped, and then VS Code Desktop connects to the mounted
@@ -333,7 +334,8 @@ named sandbox already exists, `up` fails and asks you to remove it first.
 
 It needs `sbx` and the `code` CLI on `PATH` (see Prerequisites). On Windows that
 means the `code` CLI must resolve in PowerShell (the default install adds
-`bin\code.cmd` to `PATH`), and PowerShell 7 or later (`pwsh`).
+`bin\code.cmd` to `PATH`), and PowerShell 5.1 or later (`powershell` or `pwsh`;
+`install` uses whichever it finds, preferring `pwsh`).
 
 ### File explorer "Open in VSCCC Sandbox"
 
@@ -354,12 +356,17 @@ curl -fsSL https://github.com/harindaka/sbx-vscode-commandcode/releases/latest/d
 ```
 
 ```powershell
-& ([scriptblock]::Create((iwr https://github.com/harindaka/sbx-vscode-commandcode/releases/latest/download/vsccc.ps1 -UseBasicParsing).Content)) install
+& ([scriptblock]::Create($($t = (iwr 'https://github.com/harindaka/sbx-vscode-commandcode/releases/latest/download/vsccc.ps1' -UseBasicParsing).Content; if ($t -is [byte[]]) { [Text.Encoding]::UTF8.GetString($t) } else { $t }))) install
 ```
 
 The PowerShell form needs the `[scriptblock]::Create` wrapper, which is what lets
 it take the `install` argument; a bare `iwr ... | iex` cannot pass arguments. Both
 forms accept `--from URL` to install a different copy.
+
+GitHub serves release assets as `application/octet-stream`, so on Windows
+PowerShell 5.1 `(iwr ...).Content` comes back as a `byte[]` rather than text; the
+inline `[Text.Encoding]::UTF8.GetString` branch decodes it before the scriptblock
+is created. PowerShell 7 returns a string and takes the `else` branch.
 
 `install` also puts the helper on your `PATH` as `vsccc`, so it can be run from
 any directory:
