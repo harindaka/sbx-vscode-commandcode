@@ -37,6 +37,34 @@ see [The `vsccc` helper](#the-vsccc-helper).
   `vsccc up --local-kit "$PWD"`, or pass the directory in place of the
   registry reference to `sbx run` (see below).
 
+## Quickstart
+
+Install the `vsccc` helper straight from the latest release and run `up` from
+the project you want to open. The first run prompts for the Command Code API
+key, stores it, creates the sandbox, and connects VS Code Desktop to it:
+
+```sh
+curl -fsSL https://github.com/harindaka/sbx-vscode-commandcode/releases/latest/download/vsccc.sh | bash -s -- install
+vsccc up
+```
+
+```powershell
+& ([scriptblock]::Create($($t = (iwr 'https://github.com/harindaka/sbx-vscode-commandcode/releases/latest/download/vsccc.ps1' -UseBasicParsing).Content; if ($t -is [byte[]]) { [Text.Encoding]::UTF8.GetString($t) } else { $t }))) install
+vsccc up
+```
+
+The PowerShell form needs the `[scriptblock]::Create` wrapper, which is what
+lets it take the `install` argument; a bare `iwr ... | iex` cannot pass
+arguments. GitHub serves release assets as `application/octet-stream`, so on
+PowerShell 5.1 `(iwr ...).Content` comes back as a `byte[]` rather than text;
+the inline `[Text.Encoding]::UTF8.GetString` branch decodes it before the
+scriptblock is created. PowerShell 7 returns a string and takes the `else`
+branch.
+
+That is the whole flow. To do the same with plain `sbx` commands, or to run the
+kit from a local checkout, see [Create and start the sandbox](#create-and-start-the-sandbox)
+and [The `vsccc` helper](#the-vsccc-helper).
+
 ## Create and start the sandbox
 
 From the project you want to work on:
@@ -291,20 +319,7 @@ The command comes from a small bootstrap script published on the
 [Releases page](https://github.com/harindaka/sbx-vscode-commandcode/releases):
 each release attaches a helper that matches that kit version, `vsccc.sh` for
 Linux/macOS and `vsccc.ps1` for Windows. Running its `install` command puts
-`vsccc` on your `PATH`. You can grab the latest directly:
-
-```sh
-curl -fsSL -o vsccc.sh \
-  https://github.com/harindaka/sbx-vscode-commandcode/releases/latest/download/vsccc.sh
-chmod +x vsccc.sh
-./vsccc.sh install
-```
-
-```powershell
-curl.exe -fsSL -o vsccc.ps1 `
-  https://github.com/harindaka/sbx-vscode-commandcode/releases/latest/download/vsccc.ps1
-./vsccc.ps1 install
-```
+`vsccc` on your `PATH` — see [Quickstart](#quickstart) for the one-liners.
 
 Once installed, run it from the project directory you want to open:
 
@@ -351,24 +366,8 @@ vsccc install
 
 Installing straight from the Releases page works in one command too — when the
 script is piped rather than run from a file, `install` downloads a copy into the
-data directory itself:
-
-```sh
-curl -fsSL https://github.com/harindaka/sbx-vscode-commandcode/releases/latest/download/vsccc.sh | bash -s -- install
-```
-
-```powershell
-& ([scriptblock]::Create($($t = (iwr 'https://github.com/harindaka/sbx-vscode-commandcode/releases/latest/download/vsccc.ps1' -UseBasicParsing).Content; if ($t -is [byte[]]) { [Text.Encoding]::UTF8.GetString($t) } else { $t }))) install
-```
-
-The PowerShell form needs the `[scriptblock]::Create` wrapper, which is what lets
-it take the `install` argument; a bare `iwr ... | iex` cannot pass arguments. Both
+data directory itself. See [Quickstart](#quickstart) for the one-liners; both
 forms accept `--from URL` to install a different copy.
-
-GitHub serves release assets as `application/octet-stream`, so on Windows
-PowerShell 5.1 `(iwr ...).Content` comes back as a `byte[]` rather than text; the
-inline `[Text.Encoding]::UTF8.GetString` branch decodes it before the scriptblock
-is created. PowerShell 7 returns a string and takes the `else` branch.
 
 `install` also puts the helper on your `PATH` as `vsccc`, so it can be run from
 any directory:
@@ -411,17 +410,10 @@ That removes the menu entry, the installed copy, the `vsccc` command and, on
 Windows, the `Path` entry. Restart the file manager afterwards so it reloads its
 context-menu plugins.
 
-To update an existing install, download the newer helper from the Releases page
-and run `install` again — it overwrites the installed copy, refreshes the
-launcher, and rewrites the menu entries in place. Updating replaces only the
-helper scripts; the sandboxes you created keep their state and their names.
-
-```sh
-curl -fsSL -o vsccc.sh \
-  https://github.com/harindaka/sbx-vscode-commandcode/releases/latest/download/vsccc.sh
-chmod +x vsccc.sh
-./vsccc.sh install
-```
+To update an existing install, run the [Quickstart](#quickstart) install command
+again — it overwrites the installed copy, refreshes the launcher, and rewrites
+the menu entries in place. Updating replaces only the helper scripts; the
+sandboxes you created keep their state and their names.
 
 You can also run `install` from the installed copy itself
 (`~/.local/share/vsccc/vsccc.sh`, or `%LOCALAPPDATA%\vsccc\vsccc.ps1` on Windows),
