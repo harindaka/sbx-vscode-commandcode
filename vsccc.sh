@@ -17,7 +17,7 @@
 # ghcr.io/harindaka/) is added without touching the other entries.
 #
 # Defaults: NAME=command-code-agent, WORKSPACE=$PWD,
-#           KIT=ghcr.io/harindaka/sbx-vscode-commandcode:0.2.1
+#           KIT=ghcr.io/harindaka/sbx-vscode-commandcode:0.2.2
 # Pass --local-kit PATH to run the kit from a local checkout instead of the
 # registry. Pass --docker-base to 'up' to create the sandbox on the shell-docker
 # base image (docker.io/sbx/shell-docker-image) instead of the default shell
@@ -32,7 +32,7 @@
 # never read it.
 set -euo pipefail
 
-kit_ref="ghcr.io/harindaka/sbx-vscode-commandcode:0.2.1"
+kit_ref="ghcr.io/harindaka/sbx-vscode-commandcode:0.2.2"
 default_name="command-code-agent"
 fallback_folder="/home/agent/workspace"
 shell_docker_image="docker.io/sbx/shell-docker-image:latest"
