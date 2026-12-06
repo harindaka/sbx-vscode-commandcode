@@ -17,7 +17,11 @@ see [The `vsccc` helper](#the-vsccc-helper).
   (`ms-vscode-remote.remote-ssh`)
 - The `code` CLI on `PATH` only if you use `vsccc` (VS Code: **Shell Command:
   Install 'code' command in PATH**)
-- One-time host SSH setup:
+- Host SSH setup: `vsccc` runs `sbx setup ssh` before it connects, so there is
+  nothing to do by hand. It writes the `Host *.sbx` entry Remote - SSH resolves
+  the sandbox through; without it the sandbox name does not resolve, VS Code
+  cannot detect the remote platform, and it prompts *"select the platform of the
+  remote host"* instead of connecting. Connecting by hand needs it once:
 
   ```sh
   sbx setup ssh

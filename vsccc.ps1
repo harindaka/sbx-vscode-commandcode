@@ -14,7 +14,10 @@
 # starts it if it is stopped), then connects VS Code Desktop with the sandbox's
 # workspace open. 'up' also allows the kit's registry publisher in sbx: when
 # kit.allowedSources does not cover it, the publisher prefix (for this kit,
-# ghcr.io/harindaka/) is added without touching the other entries.
+# ghcr.io/harindaka/) is added without touching the other entries. Before
+# connecting it runs 'sbx setup ssh', which writes the Host *.sbx entry Remote -
+# SSH resolves the sandbox through; that entry is a prerequisite, not a manual
+# one-time step.
 #
 # Defaults: NAME=command-code-agent, WORKSPACE=$PWD,
 #           KIT=ghcr.io/harindaka/sbx-vscode-commandcode:0.2.5
@@ -40,6 +43,26 @@ $shellDockerImage = 'docker.io/sbx/shell-docker-image:latest'
 function Write-Err {
     param([string]$Message)
     [Console]::Error.WriteLine($Message)
+}
+
+# Run a native command and capture its combined output and exit code. With
+# $ErrorActionPreference = 'Stop', any write to the child's stderr is promoted
+# to a terminating NativeCommandError, so '2>&1' and even '2>$null' throw when
+# sbx prints a warning. Relaxing the preference to Continue for the duration of
+# the call turns that into ordinary output, which the caller decides to surface
+# or ignore; the exit code is captured alongside since $LASTEXITCODE is read
+# after the finally block.
+function Invoke-Sbx {
+    param([scriptblock]$Call)
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $captured = & $Call 2>&1
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    return [pscustomobject]@{ Output = @($captured); ExitCode = $code }
 }
 
 $dockerBase = $false
@@ -86,27 +109,27 @@ $workspace = if ($positional.Count -ge 3) { $positional[2] } else { (Get-Locatio
 # the host path on Windows bind mounts, so VS Code opens the real folder.
 function Get-SandboxFolder {
     param([string]$Name)
-    $out = & sbx exec -- $Name readlink -f /home/agent/workspace 2>$null
-    if ($LASTEXITCODE -ne 0) { return $null }
-    $line = @($out) | Select-Object -First 1
+    $r = Invoke-Sbx { & sbx exec -- $Name readlink -f /home/agent/workspace }
+    if ($r.ExitCode -ne 0) { return $null }
+    $line = $r.Output | Select-Object -First 1
     if ($null -eq $line -or "$line".Trim() -eq '') { return $null }
     return "$line".Trim()
 }
 
 function Test-SandboxExists {
     param([string]$Name)
-    $lines = & sbx ls -q 2>$null
-    if ($LASTEXITCODE -ne 0) { return $false }
-    foreach ($line in @($lines)) {
+    $r = Invoke-Sbx { & sbx ls -q }
+    if ($r.ExitCode -ne 0) { return $false }
+    foreach ($line in $r.Output) {
         if ("$line".Trim() -eq $Name) { return $true }
     }
     return $false
 }
 
 function Test-SecretStored {
-    $out = & sbx secret ls --service commandcode --json 2>$null
-    if ($LASTEXITCODE -ne 0) { return $false }
-    return (($out -join "`n") -match '"name"\s*:\s*"commandcode"')
+    $r = Invoke-Sbx { & sbx secret ls --service commandcode --json }
+    if ($r.ExitCode -ne 0) { return $false }
+    return (($r.Output -join "`n") -match '"name"\s*:\s*"commandcode"')
 }
 
 # Read the API key from the terminal ourselves rather than letting 'sbx secret
@@ -135,9 +158,9 @@ function Set-ApiKey {
     # 'sbx secret set' prints its own prompt and status to stderr even when the
     # value arrives on stdin, so capture both streams and only surface them on
     # failure (where the diagnostic is the point).
-    $out = $key | & sbx secret set commandcode --force 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        if ($out) { Write-Err (($out | Out-String).TrimEnd()) }
+    $r = Invoke-Sbx { $key | & sbx secret set commandcode --force }
+    if ($r.ExitCode -ne 0) {
+        if ($r.Output) { Write-Err (($r.Output | Out-String).TrimEnd()) }
         return $false
     }
     Write-Err 'vsccc: stored the Command Code API key'
@@ -249,9 +272,9 @@ function Confirm-AllowedSource {
     if (-not $prefix) { return }
     # The plain format prints the JSON array on one line, so no JSON parser is
     # needed to read entries back out.
-    $out = & sbx settings get kit.allowedSources 2>$null
-    if ($LASTEXITCODE -ne 0) { return }
-    $text = (@($out) -join '')
+    $get = Invoke-Sbx { & sbx settings get kit.allowedSources }
+    if ($get.ExitCode -ne 0) { return }
+    $text = ($get.Output -join '')
     if ($text -notmatch '^\s*\[') { return }
     $inner = $text -replace '^\s*\[', '' -replace '\]\s*$', ''
     $allowed = @($inner -split ',' | ForEach-Object { ($_ -replace '"', '').Trim() } |
@@ -289,6 +312,21 @@ function Confirm-AllowedSource {
     }
 }
 
+# 'sbx setup ssh' writes the Host *.sbx entry Remote - SSH resolves the sandbox
+# through. It is idempotent, so run it on every launch: without the entry the
+# sandbox name does not resolve, VS Code cannot detect the remote platform, and
+# it prompts "select the platform of the remote host" instead of connecting.
+function Confirm-SshConfig {
+    $r = Invoke-Sbx { & sbx setup ssh }
+    if ($r.ExitCode -ne 0) {
+        if ($r.Output) { Write-Err (($r.Output | Out-String).TrimEnd()) }
+        Write-Err "vsccc: 'sbx setup ssh' failed; VS Code could not resolve the sandbox host"
+        Write-Err "vsccc: run it yourself to see the error: sbx setup ssh"
+        return $false
+    }
+    return $true
+}
+
 function Open-VSCode {
     param([string]$SbxName, [string]$Folder)
     if (-not (Get-Command code -ErrorAction SilentlyContinue)) {
@@ -296,6 +334,7 @@ function Open-VSCode {
         Write-Err "vsccc: in VS Code, run 'Shell Command: Install code command in PATH'"
         exit 2
     }
+    if (-not (Confirm-SshConfig)) { exit 1 }
     # sbx setup ssh only configures Host *.sbx, so the sandbox name needs the suffix.
     # Workspace Trust is a client-side check, so it cannot be seeded from the kit.
     # This launch flag turns it off for the window we open, which skips the

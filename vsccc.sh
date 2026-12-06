@@ -14,7 +14,10 @@
 # starts it if it is stopped), then connects VS Code Desktop with the sandbox's
 # workspace open. 'up' also allows the kit's registry publisher in sbx: when
 # kit.allowedSources does not cover it, the publisher prefix (for this kit,
-# ghcr.io/harindaka/) is added without touching the other entries.
+# ghcr.io/harindaka/) is added without touching the other entries. Before
+# connecting it runs 'sbx setup ssh', which writes the Host *.sbx entry Remote -
+# SSH resolves the sandbox through; that entry is a prerequisite, not a manual
+# one-time step.
 #
 # Defaults: NAME=command-code-agent, WORKSPACE=$PWD,
 #           KIT=ghcr.io/harindaka/sbx-vscode-commandcode:0.2.5
@@ -286,6 +289,20 @@ EOF
     return 0
 }
 
+# 'sbx setup ssh' writes the Host *.sbx entry Remote - SSH resolves the sandbox
+# through. It is idempotent, so run it on every launch: without the entry the
+# sandbox name does not resolve, VS Code cannot detect the remote platform, and
+# it prompts "select the platform of the remote host" instead of connecting.
+ensure_ssh_config() {
+    local out
+    if ! out="$(sbx setup ssh 2>&1)"; then
+        [ -n "$out" ] && printf '%s\n' "$out" >&2
+        echo "vsccc: 'sbx setup ssh' failed; VS Code could not resolve the sandbox host" >&2
+        echo "vsccc: run it yourself to see the error: sbx setup ssh" >&2
+        return 1
+    fi
+}
+
 open_vscode() {
     local host="$1" folder="$2"
     if ! command -v code >/dev/null 2>&1; then
@@ -293,6 +310,7 @@ open_vscode() {
         echo "vsccc: in VS Code, run 'Shell Command: Install code command in PATH'" >&2
         exit 2
     fi
+    ensure_ssh_config || exit 1
     # sbx setup ssh only configures Host *.sbx, so the sandbox name needs the suffix.
     # Workspace Trust is a client-side check, so it cannot be seeded from the kit.
     # This launch flag turns it off for the window we open, which skips the
