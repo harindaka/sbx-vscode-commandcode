@@ -533,14 +533,26 @@ function Install-Menu {
     Write-Host "vsccc: right-click a folder (or its empty background) to use it"
 }
 
+# cmd.exe re-reads the batch shim it is running after the helper exits, so
+# deleting the data directory while 'bin\vsccc.cmd' is still executing makes cmd
+# print "The system cannot find the path specified." Remove it from a detached
+# process that outlives this one instead, so the shim is gone by then.
+function Remove-DataDirDetached {
+    param([string]$Path)
+    $script = "Start-Sleep -Seconds 2`nRemove-Item -LiteralPath '$($Path -replace "'", "''")' -Recurse -Force -ErrorAction SilentlyContinue"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+    Start-Process -FilePath (Get-PowerShellExe) -WindowStyle Hidden `
+        -ArgumentList '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', $encoded
+}
+
 function Uninstall-Menu {
     Remove-Item -Path 'HKCU:\Software\Classes\Directory\shell\VSCCCSandbox' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -Path 'HKCU:\Software\Classes\Directory\Background\shell\VSCCCSandbox' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-PathShim
     $data = Get-DataDir
     if (Test-Path -LiteralPath $data) {
-        Remove-Item -LiteralPath $data -Recurse -Force
-        Write-Host "vsccc: removed $data"
+        Remove-DataDirDetached $data
+        Write-Host "vsccc: removing $data"
     }
     Write-Host "vsccc: removed the Explorer context menu entry"
 }
