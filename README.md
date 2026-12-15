@@ -82,7 +82,7 @@ and [The `vsccc` helper](#the-vsccc-helper).
 From the project you want to work on:
 
 ```sh
-sbx run -d --name command-code-agent \
+sbx run -d --name vsccc-sbx \
   ghcr.io/harindaka/sbx-vscode-commandcode:0.2.8 "$PWD"
 ```
 
@@ -91,7 +91,7 @@ interactive shell instead. To run from a local checkout of this kit instead of
 the published artifact, pass the directory in place of the registry reference:
 
 ```sh
-sbx run -d --name command-code-agent /path/to/this/kit "$PWD"
+sbx run -d --name vsccc-sbx /path/to/this/kit "$PWD"
 ```
 
 The kit defaults to the shell base image, which has no Docker daemon. To create
@@ -99,7 +99,7 @@ the sandbox with an isolated Docker Engine instead, pass the `baseImage` kit
 argument:
 
 ```sh
-sbx run -d --name command-code-agent \
+sbx run -d --name vsccc-sbx \
   ghcr.io/harindaka/sbx-vscode-commandcode:0.2.8 "$PWD" \
   --kit-arg baseImage=docker.io/sbx/shell-docker-image:latest
 ```
@@ -119,7 +119,7 @@ project. `vsccc up` opens the workspace's actual path instead.
 Verify the connection:
 
 ```sh
-ssh command-code-agent.sbx
+ssh vsccc-sbx.sbx
 ```
 
 ## Connect VS Code
@@ -136,8 +136,8 @@ vsccc up
 That runs the equivalent of:
 
 ```sh
-sbx run -d --name command-code-agent ghcr.io/harindaka/sbx-vscode-commandcode:0.2.8
-code --disable-workspace-trust --remote "ssh-remote+command-code-agent.sbx" /home/you/src/my-project
+sbx run -d --name vsccc-sbx ghcr.io/harindaka/sbx-vscode-commandcode:0.2.8
+code --disable-workspace-trust --remote "ssh-remote+vsccc-sbx.sbx" /home/you/src/my-project
 ```
 
 The folder is the host path mounted into the sandbox, so VS Code opens the real
@@ -155,7 +155,7 @@ directory, so a new sandbox mounts it. Reconnecting to an existing sandbox keeps
 the workspace it was created with, and it works from any directory.
 
 Manual alternative: **Remote-SSH: Connect to Host...** →
-`command-code-agent.sbx`, then **File > Open Folder** → the host path from the
+`vsccc-sbx.sbx`, then **File > Open Folder** → the host path from the
 `WORKSPACE` column of `sbx ls` (or `/home/agent/workspace`, which the kit links
 to it).
 
@@ -173,7 +173,7 @@ it opens and skips the prompt.
 Opening the sandbox by hand still prompts once. To do the same manually:
 
 ```sh
-code --disable-workspace-trust --remote "ssh-remote+command-code-agent.sbx" \
+code --disable-workspace-trust --remote "ssh-remote+vsccc-sbx.sbx" \
   /home/you/src/my-project
 ```
 
@@ -193,7 +193,7 @@ Pass the kit argument to track the newest version in a published sandbox, or to
 pin a specific one:
 
 ```sh
-sbx run -d --name command-code-agent \
+sbx run -d --name vsccc-sbx \
   ghcr.io/harindaka/sbx-vscode-commandcode:0.2.8 "$PWD" \
   --kit-arg commandcodeVersion=latest
 ```
@@ -233,7 +233,7 @@ The equivalent with plain `sbx`:
 
 ```sh
 sbx secret set commandcode          # prompts for the key
-sbx create --name command-code-agent \
+sbx create --name vsccc-sbx \
   ghcr.io/harindaka/sbx-vscode-commandcode:0.2.8 "$PWD"
 ```
 
@@ -294,7 +294,7 @@ it, recreate the sandbox (`vsccc rm` then `vsccc up`).
 To turn it on for a sandbox created before this file existed, run:
 
 ```sh
-sbx exec -u 1000 -- command-code-agent sh -c '
+sbx exec -u 1000 -- vsccc-sbx sh -c '
   file="$HOME/.commandcode/settings.json"
   mkdir -p "$HOME/.commandcode"
   [ -s "$file" ] || echo "{}" > "$file"
@@ -308,9 +308,9 @@ Then reopen the chat (or **Developer: Reload Window**).
 ## Lifecycle
 
 ```sh
-vsccc down command-code-agent   # pause, keep installed tools and state
-vsccc up command-code-agent     # start it again and reconnect VS Code
-vsccc rm command-code-agent     # delete the sandbox and everything in it
+vsccc down vsccc-sbx   # pause, keep installed tools and state
+vsccc up vsccc-sbx     # start it again and reconnect VS Code
+vsccc rm vsccc-sbx     # delete the sandbox and everything in it
 vsccc ls                        # list sandboxes
 ```
 
@@ -357,7 +357,7 @@ vsccc install                                 # add "Open in VSCCC Sandbox" to t
 vsccc uninstall                               # remove it again
 ```
 
-Defaults: `NAME=command-code-agent`, `WORKSPACE=$PWD`, and the kit reference
+Defaults: `NAME=vsccc-sbx`, `WORKSPACE=$PWD`, and the kit reference
 matching this release. `up` prompts for the Command Code API key the first time
 and reuses it after; pass `--api-key` to supply a new key (on an existing sandbox
 it rotates the key instead of recreating); see [API key](#api-key) and
@@ -378,7 +378,7 @@ relative folder paths resolve to the same absolute paths inside the sandbox.
 Nested paths are dropped so nothing is mounted twice.
 
 Sandboxes opened from a workspace file are named
-`vsccc-ws-<file>-<hash>`, with the hash derived from the workspace file's full
+`vsccc-ws-sbx-<file>-<hash>`, with the hash derived from the workspace file's full
 path, so different workspace files — even with the same basename — can be open
 at the same time in separate sandboxes. Opening the same file again reuses its
 sandbox. If the workspace file's folders changed, so the mounted paths differ
@@ -433,7 +433,7 @@ and registers the menu entry for the file managers it finds:
 | Windows | Explorer context menu on folders and folder backgrounds | Explorer context menu on `.code-workspace` files |
 
 The folder entry runs the equivalent of `vsccc open <folder>`, which starts or
-reconnects to a sandbox named `vsccc-<folder>-<hash>`. The `.code-workspace`
+reconnects to a sandbox named `vsccc-dir-sbx-<folder>-<hash>`. The `.code-workspace`
 entry runs `vsccc open <file>`. In both cases the hash is derived from the full
 path, so two projects or workspace files that share a basename get separate
 sandboxes, and clicking the same target again reopens the sandbox it created.

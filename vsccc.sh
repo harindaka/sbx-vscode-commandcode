@@ -27,7 +27,7 @@
 # named after its path and reused when opened again; if the mount set changed,
 # the sandbox is recreated with the new mounts.
 #
-# Defaults: NAME=command-code-agent, WORKSPACE=$PWD,
+# Defaults: NAME=vsccc-sbx, WORKSPACE=$PWD,
 #           KIT=ghcr.io/harindaka/sbx-vscode-commandcode:0.2.8
 # Pass --local-kit PATH to run the kit from a local checkout instead of the
 # registry. Pass --docker-base to 'up' to create the sandbox on the shell-docker
@@ -44,7 +44,7 @@
 set -euo pipefail
 
 kit_ref="ghcr.io/harindaka/sbx-vscode-commandcode:0.2.8"
-default_name="command-code-agent"
+default_name="vsccc-sbx"
 fallback_folder="/home/agent/workspace"
 shell_docker_image="docker.io/sbx/shell-docker-image:latest"
 
@@ -366,7 +366,7 @@ data_dir() {
     fi
 }
 
-# Sandbox name for a directory: 'vsccc-<slug>-<hash>'. The hash keeps projects
+# Sandbox name for a directory: 'vsccc-dir-sbx-<slug>-<hash>'. The hash keeps projects
 # that share a basename in different parents apart, so the menu entry always
 # reopens the folder that was clicked and never someone else's sandbox.
 sandbox_name() {
@@ -376,7 +376,7 @@ sandbox_name() {
         | sed 's/[^a-z0-9][^a-z0-9]*/-/g; s/^-*//; s/-*$//' | cut -c1-24)"
     [ -n "$slug" ] || slug=workspace
     hash="$(printf '%s' "$dir" | cksum | awk '{ printf "%06d", $1 % 1000000 }')"
-    printf 'vsccc-%s-%s\n' "$slug" "$hash"
+    printf 'vsccc-dir-sbx-%s-%s\n' "$slug" "$hash"
 }
 
 is_workspace_file() {
@@ -395,7 +395,7 @@ canonical_file() {
     printf '%s/%s\n' "${dir%/}" "$base"
 }
 
-# Sandbox name for a .code-workspace file: 'vsccc-ws-<slug>-<hash>' where the
+# Sandbox name for a .code-workspace file: 'vsccc-ws-sbx-<slug>-<hash>' where the
 # hash is derived from the canonical file path, so two workspace files with the
 # same basename in different directories get separate sandboxes.
 workspace_sandbox_name() {
@@ -409,7 +409,7 @@ workspace_sandbox_name() {
     slug="$(printf '%s' "$leaf" | sed 's/[^a-z0-9][^a-z0-9]*/-/g; s/^-*//; s/-*$//' | cut -c1-24)"
     [ -n "$slug" ] || slug=workspace
     hash="$(printf '%s' "$file" | cksum | awk '{ printf "%06d", $1 % 1000000 }')"
-    printf 'vsccc-ws-%s-%s\n' "$slug" "$hash"
+    printf 'vsccc-ws-sbx-%s-%s\n' "$slug" "$hash"
 }
 
 is_ancestor() {

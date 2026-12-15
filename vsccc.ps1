@@ -27,7 +27,7 @@
 # named after its path and reused when opened again; if the mount set changed,
 # the sandbox is recreated with the new mounts.
 #
-# Defaults: NAME=command-code-agent, WORKSPACE=$PWD,
+# Defaults: NAME=vsccc-sbx, WORKSPACE=$PWD,
 #           KIT=ghcr.io/harindaka/sbx-vscode-commandcode:0.2.8
 # Pass --local-kit PATH to run the kit from a local checkout instead of the
 # registry. Pass --docker-base to 'up' to create the sandbox on the shell-docker
@@ -44,7 +44,7 @@
 $ErrorActionPreference = 'Stop'
 
 $kitRef = 'ghcr.io/harindaka/sbx-vscode-commandcode:0.2.8'
-$defaultName = 'command-code-agent'
+$defaultName = 'vsccc-sbx'
 $fallbackFolder = '/home/agent/workspace'
 $shellDockerImage = 'docker.io/sbx/shell-docker-image:latest'
 
@@ -381,7 +381,7 @@ function Open-VSCode {
     exit $codeExit
 }
 
-# Sandbox name for a directory: 'vsccc-<slug>-<hash>'. The hash keeps projects
+# Sandbox name for a directory: 'vsccc-dir-sbx-<slug>-<hash>'. The hash keeps projects
 # that share a basename in different parents apart, so the menu entry always
 # reopens the folder that was clicked and never someone else's sandbox.
 function Get-SandboxName {
@@ -394,7 +394,7 @@ function Get-SandboxName {
     $sha = [System.Security.Cryptography.SHA1]::Create()
     $bytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($resolved.ToLower()))
     $hash = [BitConverter]::ToString($bytes).Replace('-', '').Substring(0, 6).ToLower()
-    return "vsccc-$slug-$hash"
+    return "vsccc-dir-sbx-$slug-$hash"
 }
 
 function Test-IsWorkspaceFile {
@@ -611,7 +611,7 @@ function Get-WorkspaceSandboxName {
     $sha = [System.Security.Cryptography.SHA1]::Create()
     $bytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($resolved.ToLower()))
     $hash = [BitConverter]::ToString($bytes).Replace('-', '').Substring(0, 6).ToLower()
-    return "vsccc-ws-$slug-$hash"
+    return "vsccc-ws-sbx-$slug-$hash"
 }
 
 function Get-StateFile {
