@@ -83,7 +83,7 @@ From the project you want to work on:
 
 ```sh
 sbx run -d --name vsccc-sbx \
-  ghcr.io/harindaka/sbx-vscode-commandcode:0.2.8 "$PWD"
+  ghcr.io/harindaka/sbx-vscode-commandcode:0.2.9 "$PWD"
 ```
 
 `-d` keeps the sandbox running after the command returns. Omit `-d` to attach an
@@ -100,7 +100,7 @@ argument:
 
 ```sh
 sbx run -d --name vsccc-sbx \
-  ghcr.io/harindaka/sbx-vscode-commandcode:0.2.8 "$PWD" \
+  ghcr.io/harindaka/sbx-vscode-commandcode:0.2.9 "$PWD" \
   --kit-arg baseImage=docker.io/sbx/shell-docker-image:latest
 ```
 
@@ -136,7 +136,7 @@ vsccc up
 That runs the equivalent of:
 
 ```sh
-sbx run -d --name vsccc-sbx ghcr.io/harindaka/sbx-vscode-commandcode:0.2.8
+sbx run -d --name vsccc-sbx ghcr.io/harindaka/sbx-vscode-commandcode:0.2.9
 code --disable-workspace-trust --remote "ssh-remote+vsccc-sbx.sbx" /home/you/src/my-project
 ```
 
@@ -194,7 +194,7 @@ pin a specific one:
 
 ```sh
 sbx run -d --name vsccc-sbx \
-  ghcr.io/harindaka/sbx-vscode-commandcode:0.2.8 "$PWD" \
+  ghcr.io/harindaka/sbx-vscode-commandcode:0.2.9 "$PWD" \
   --kit-arg commandcodeVersion=latest
 ```
 
@@ -234,7 +234,7 @@ The equivalent with plain `sbx`:
 ```sh
 sbx secret set commandcode          # prompts for the key
 sbx create --name vsccc-sbx \
-  ghcr.io/harindaka/sbx-vscode-commandcode:0.2.8 "$PWD"
+  ghcr.io/harindaka/sbx-vscode-commandcode:0.2.9 "$PWD"
 ```
 
 The first `sbx create` asks to approve the kit's credential and records your
@@ -511,7 +511,7 @@ sbx kit validate .
 rm -rf dist && mkdir -p dist
 cp spec.yaml README.md LICENSE dist/
 cp -R files dist/
-sbx kit push dist ghcr.io/harindaka/sbx-vscode-commandcode:0.2.8
+sbx kit push dist ghcr.io/harindaka/sbx-vscode-commandcode:0.2.9
 ```
 
 This pushes the checked-in spec as-is, so the extension resolves `latest` at
