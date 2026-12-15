@@ -3,7 +3,8 @@
 #
 # Usage:
 #   vsccc up [--api-key] [--docker-base] [--local-kit PATH] [NAME] [WORKSPACE]
-#   vsccc open [DIR]                    # open DIR in a sandbox named after it
+#   vsccc open [--name NAME] [DIR | FILE.code-workspace]
+#                                       # open DIR or a VS Code workspace file in a sandbox
 #   vsccc down [NAME]
 #   vsccc rm [NAME]
 #   vsccc ls
@@ -18,6 +19,13 @@
 # connecting it runs 'sbx setup ssh', which writes the Host *.sbx entry Remote -
 # SSH resolves the sandbox through; that entry is a prerequisite, not a manual
 # one-time step.
+#
+# WORKSPACE may also be a .code-workspace file. Its folders are resolved
+# relative to the file, and the file's parent directory is mounted read-write
+# alongside every resolved folder outside it, so the workspace file is editable
+# and relative folder paths work. Sandboxes created for a workspace file are
+# named after its path and reused when opened again; if the mount set changed,
+# the sandbox is recreated with the new mounts.
 #
 # Defaults: NAME=command-code-agent, WORKSPACE=$PWD,
 #           KIT=ghcr.io/harindaka/sbx-vscode-commandcode:0.2.7
@@ -69,6 +77,8 @@ $dockerBase = $false
 $localKit = $false
 $apiKey = $false
 $fromUrl = ''
+$nameFlag = ''
+$nameFlagSet = $false
 $positional = [System.Collections.Generic.List[string]]::new()
 for ($i = 0; $i -lt $args.Count; $i++) {
     $arg = $args[$i]
@@ -76,6 +86,17 @@ for ($i = 0; $i -lt $args.Count; $i++) {
         $apiKey = $true
     } elseif ($arg -eq '--docker-base') {
         $dockerBase = $true
+    } elseif ($arg -eq '--name') {
+        if ($i + 1 -ge $args.Count) {
+            Write-Err 'vsccc: --name needs a sandbox name'
+            exit 2
+        }
+        $nameFlag = $args[$i + 1]
+        $nameFlagSet = $true
+        $i++
+    } elseif ($arg -like '--name=*') {
+        $nameFlag = $arg.Substring('--name='.Length)
+        $nameFlagSet = $true
     } elseif ($arg -eq '--from') {
         if ($i + 1 -ge $args.Count) {
             Write-Err 'vsccc: --from needs a URL'
@@ -104,6 +125,22 @@ for ($i = 0; $i -lt $args.Count; $i++) {
 $cmd = if ($positional.Count -ge 1) { $positional[0] } else { '' }
 $name = if ($positional.Count -ge 2) { $positional[1] } else { $defaultName }
 $workspace = if ($positional.Count -ge 3) { $positional[2] } else { (Get-Location).Path }
+
+if ($nameFlagSet) {
+    if ($cmd -ne 'open') {
+        Write-Err "vsccc: --name is only valid with 'open'"
+        exit 2
+    }
+    if (-not $nameFlag) {
+        Write-Err 'vsccc: --name needs a non-empty sandbox name'
+        exit 2
+    }
+}
+
+$workspaceMode = $false
+$workspaceFile = ''
+$workspaceRoots = @()
+$nameExplicit = $false
 
 # Read the workspace path the kit linked /home/agent/workspace to. It equals
 # the host path on Windows bind mounts, so VS Code opens the real folder.
@@ -360,6 +397,265 @@ function Get-SandboxName {
     return "vsccc-$slug-$hash"
 }
 
+function Test-IsWorkspaceFile {
+    param([string]$Path)
+    if (-not $Path) { return $false }
+    return ((Test-Path -LiteralPath $Path -PathType Leaf) -and ($Path -match '(?i)\.code-workspace$'))
+}
+
+function Get-NormalizedPath {
+    param([string]$Path)
+    $full = [System.IO.Path]::GetFullPath($Path)
+    $root = [System.IO.Path]::GetPathRoot($full)
+    if ($full.Length -gt $root.Length) {
+        $trimChars = [char[]]@([char]'\', [char]'/')
+        $full = $full.TrimEnd($trimChars)
+    }
+    return $full
+}
+
+function Test-SamePath {
+    param([string]$A, [string]$B)
+    return (Get-NormalizedPath $A).Equals((Get-NormalizedPath $B), [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Test-IsAncestor {
+    param([string]$Ancestor, [string]$Path)
+    $a = Get-NormalizedPath $Ancestor
+    $b = Get-NormalizedPath $Path
+    if ($a.Equals($b, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    $prefix = if ($a.EndsWith('\') -or $a.EndsWith('/')) { $a } else { $a + [System.IO.Path]::DirectorySeparatorChar }
+    return $b.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Test-IsFilesystemRoot {
+    param([string]$Path)
+    $full = Get-NormalizedPath $Path
+    $root = [System.IO.Path]::GetPathRoot($full)
+    return $full.Equals($root, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function ConvertFrom-JsonC {
+    param([string]$Text)
+    $sb = [System.Text.StringBuilder]::new()
+    $inString = $false
+    $escape = $false
+    $inLine = $false
+    $inBlock = $false
+    $len = $Text.Length
+    for ($i = 0; $i -lt $len; $i++) {
+        $c = $Text[$i]
+        $next = if ($i + 1 -lt $len) { $Text[$i + 1] } else { [char]0 }
+        if ($inLine) {
+            if ($c -eq "`n") { $inLine = $false; [void]$sb.Append($c) }
+            continue
+        }
+        if ($inBlock) {
+            if ($c -eq '*' -and $next -eq '/') { $inBlock = $false; $i++ }
+            continue
+        }
+        if ($inString) {
+            [void]$sb.Append($c)
+            if ($escape) { $escape = $false }
+            elseif ($c -eq '\') { $escape = $true }
+            elseif ($c -eq '"') { $inString = $false }
+            continue
+        }
+        if ($c -eq '"') { $inString = $true; [void]$sb.Append($c); continue }
+        if ($c -eq '/' -and $next -eq '/') { $inLine = $true; $i++; continue }
+        if ($c -eq '/' -and $next -eq '*') { $inBlock = $true; $i++; continue }
+        [void]$sb.Append($c)
+    }
+    $noComments = $sb.ToString()
+    $sb2 = [System.Text.StringBuilder]::new()
+    $inString = $false
+    $escape = $false
+    $len = $noComments.Length
+    for ($i = 0; $i -lt $len; $i++) {
+        $c = $noComments[$i]
+        if ($inString) {
+            [void]$sb2.Append($c)
+            if ($escape) { $escape = $false }
+            elseif ($c -eq '\') { $escape = $true }
+            elseif ($c -eq '"') { $inString = $false }
+            continue
+        }
+        if ($c -eq '"') { $inString = $true; [void]$sb2.Append($c); continue }
+        if ($c -eq ',') {
+            $j = $i + 1
+            while ($j -lt $len -and [char]::IsWhiteSpace($noComments[$j])) { $j++ }
+            if ($j -lt $len -and ($noComments[$j] -eq '}' -or $noComments[$j] -eq ']')) { continue }
+        }
+        [void]$sb2.Append($c)
+    }
+    return $sb2.ToString()
+}
+
+# Parse a .code-workspace file and return the resolved mount plan. Folders are
+# relative to the workspace file; its parent directory is mounted too so the
+# file stays editable. Nested roots are dropped.
+function Get-WorkspaceMountPlan {
+    param([string]$File)
+    $resolved = Resolve-Path -LiteralPath $File -ErrorAction SilentlyContinue
+    if (-not $resolved -or -not (Test-Path -LiteralPath $resolved.Path -PathType Leaf)) {
+        Write-Err "vsccc: cannot resolve workspace file: $File"
+        exit 2
+    }
+    $workspaceFile = Get-NormalizedPath $resolved.Path
+    $raw = [System.IO.File]::ReadAllText($workspaceFile)
+    $clean = ConvertFrom-JsonC $raw
+    try {
+        $doc = $clean | ConvertFrom-Json
+    } catch {
+        Write-Err "vsccc: cannot parse workspace file: $workspaceFile"
+        exit 2
+    }
+    if ($null -eq $doc -or -not ($doc.PSObject.Properties.Name -contains 'folders')) {
+        Write-Err "vsccc: no folders found in workspace file: $workspaceFile"
+        exit 2
+    }
+    $entries = @($doc.folders)
+    if ($entries.Count -eq 0) {
+        Write-Err "vsccc: no folders found in workspace file: $workspaceFile"
+        exit 2
+    }
+    $parent = Split-Path -Parent $workspaceFile
+    $folders = [System.Collections.Generic.List[string]]::new()
+    foreach ($entry in $entries) {
+        if ($null -eq $entry -or -not ($entry.PSObject.Properties.Name -contains 'path')) {
+            Write-Err "vsccc: workspace folder entry has no path in: $workspaceFile"
+            exit 2
+        }
+        $p = [string]$entry.path
+        if (-not $p) {
+            Write-Err "vsccc: workspace folder entry has an empty path in: $workspaceFile"
+            exit 2
+        }
+        if (-not [System.IO.Path]::IsPathRooted($p)) {
+            $p = Join-Path $parent $p
+        }
+        if (-not (Test-Path -LiteralPath $p -PathType Container)) {
+            Write-Err "vsccc: workspace folder not found: $($entry.path) (resolved: $p)"
+            exit 2
+        }
+        $rp = (Resolve-Path -LiteralPath $p).Path
+        $folders.Add((Get-NormalizedPath $rp))
+    }
+    $parentResolved = (Resolve-Path -LiteralPath $parent).Path
+    $parentNorm = Get-NormalizedPath $parentResolved
+    $candidates = [System.Collections.Generic.List[string]]::new()
+    foreach ($f in $folders) { $candidates.Add($f) }
+    $candidates.Add($parentNorm)
+    $minimal = [System.Collections.Generic.List[string]]::new()
+    foreach ($c in $candidates) {
+        $dup = $false
+        foreach ($m in $minimal) {
+            if (Test-SamePath $m $c) { $dup = $true; break }
+        }
+        if ($dup) { continue }
+        $keep = $true
+        foreach ($o in $candidates) {
+            if (-not (Test-SamePath $o $c) -and (Test-IsAncestor $o $c)) {
+                $keep = $false
+                break
+            }
+        }
+        if ($keep) { $minimal.Add($c) }
+    }
+    if ($minimal.Count -eq 0) {
+        Write-Err "vsccc: could not determine mounts for workspace file: $workspaceFile"
+        exit 2
+    }
+    $firstFolder = $folders[0]
+    $primary = ''
+    foreach ($m in $minimal) {
+        if (Test-IsAncestor $m $firstFolder) { $primary = $m; break }
+    }
+    if (-not $primary) { $primary = $minimal[0] }
+    $roots = [System.Collections.Generic.List[string]]::new()
+    $roots.Add($primary)
+    foreach ($c in $candidates) {
+        if (Test-SamePath $c $primary) { continue }
+        $inMinimal = $false
+        foreach ($m in $minimal) {
+            if (Test-SamePath $m $c) { $inMinimal = $true; break }
+        }
+        if (-not $inMinimal) { continue }
+        $dup = $false
+        foreach ($r in $roots) {
+            if (Test-SamePath $r $c) { $dup = $true; break }
+        }
+        if (-not $dup) { $roots.Add($c) }
+    }
+    foreach ($r in $roots) {
+        if (Test-IsFilesystemRoot $r) {
+            Write-Err "vsccc: refusing to mount the filesystem root for $workspaceFile"
+            exit 2
+        }
+    }
+    return [pscustomobject]@{
+        WorkspaceFile = $workspaceFile
+        Roots = $roots.ToArray()
+        Primary = $primary
+    }
+}
+
+function Get-WorkspaceSandboxName {
+    param([string]$File)
+    $resolved = (Resolve-Path -LiteralPath $File).Path
+    $leaf = Split-Path -Leaf $resolved
+    $leaf = $leaf -replace '(?i)\.code-workspace$', ''
+    $slug = ($leaf.ToLower() -replace '[^a-z0-9]+', '-').Trim('-')
+    $slug = $slug.Substring(0, [Math]::Min(24, $slug.Length))
+    if (-not $slug) { $slug = 'workspace' }
+    $sha = [System.Security.Cryptography.SHA1]::Create()
+    $bytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($resolved.ToLower()))
+    $hash = [BitConverter]::ToString($bytes).Replace('-', '').Substring(0, 6).ToLower()
+    return "vsccc-ws-$slug-$hash"
+}
+
+function Get-StateFile {
+    param([string]$Name)
+    return (Join-Path (Join-Path (Get-DataDir) 'sandboxes') $Name)
+}
+
+function Get-StateContent {
+    param([string]$Kind, [string]$Workspace, [string[]]$Mounts)
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add("kind=$Kind")
+    $lines.Add("workspace=$Workspace")
+    foreach ($m in $Mounts) { $lines.Add("mount=$m") }
+    return ($lines -join "`n")
+}
+
+function Write-StateFile {
+    param([string]$Name, [string]$Content)
+    $file = Get-StateFile $Name
+    $dir = Split-Path -Parent $file
+    if (-not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    }
+    [System.IO.File]::WriteAllText($file, $Content + "`n", (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Test-StateMatches {
+    param([string]$Name, [string]$Content)
+    $file = Get-StateFile $Name
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $false }
+    $existing = [System.IO.File]::ReadAllText($file).TrimEnd([char[]]"`r`n")
+    return ($existing -ceq $Content)
+}
+
+function Get-StateWorkspace {
+    param([string]$Name)
+    $file = Get-StateFile $Name
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $null }
+    foreach ($line in (Get-Content -LiteralPath $file)) {
+        if ($line.StartsWith('workspace=')) { return $line.Substring('workspace='.Length) }
+    }
+    return $null
+}
+
 # Folder holding the installed copy of this script and the launcher.
 function Get-DataDir {
     $base = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } elseif ($env:XDG_DATA_HOME) { $env:XDG_DATA_HOME } else { Join-Path $env:USERPROFILE 'AppData\Local' }
@@ -384,12 +680,14 @@ param([string]$Target)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $PSCommandPath
 if (-not $Target) { exit 1 }
-if (-not (Test-Path -LiteralPath $Target -PathType Container)) {
+$isWorkspaceFile = (Test-Path -LiteralPath $Target -PathType Leaf) -and ($Target -match '(?i)\.code-workspace$')
+if (-not (Test-Path -LiteralPath $Target -PathType Container) -and -not $isWorkspaceFile) {
     $Target = Split-Path -Parent $Target
 }
+$workdir = if (Test-Path -LiteralPath $Target -PathType Container) { $Target } else { Split-Path -Parent $Target }
 $helper = Join-Path $here 'vsccc.ps1'
 $cmdline = '-NoProfile -ExecutionPolicy Bypass -File "{0}" open "{1}"' -f $helper, $Target
-Start-Process -FilePath '%PWSH%' -ArgumentList $cmdline -WorkingDirectory $Target
+Start-Process -FilePath '%PWSH%' -ArgumentList $cmdline -WorkingDirectory $workdir
 '@
     $body = $body -replace '%PWSH%', (Get-PowerShellExe)
     # File.WriteAllText defaults to UTF-8 without a BOM and works on PowerShell
@@ -415,6 +713,14 @@ function Write-ExplorerMenu {
     New-Item -Path "$bg\command" -Force | Out-Null
     New-ItemProperty -Path "$bg\command" -Name '(Default)' -PropertyType String -Force `
         -Value "$ps -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Launcher`" `"%V`""
+    # Offer "Open with VSCCC" only for .code-workspace files.
+    $ws = 'HKCU:\Software\Classes\SystemFileAssociations\.code-workspace\shell\VSCCCWorkspace'
+    New-Item -Path $ws -Force | Out-Null
+    New-ItemProperty -Path $ws -Name '(Default)' -Value 'Open with VSCCC' -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $ws -Name 'Icon' -Value 'shell32.dll,14' -PropertyType String -Force | Out-Null
+    New-Item -Path "$ws\command" -Force | Out-Null
+    New-ItemProperty -Path "$ws\command" -Name '(Default)' -PropertyType String -Force `
+        -Value "$ps -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Launcher`" `"%1`""
 }
 
 # Folder on PATH that holds the 'vsccc' command shim.
@@ -530,6 +836,7 @@ function Install-Menu {
     Write-ExplorerMenu $launcher
     Install-PathShim $data
     Write-Host "vsccc: added 'Open in VSCCC Sandbox' to the Explorer context menu"
+    Write-Host "vsccc: added 'Open with VSCCC' for .code-workspace files"
     Write-Host "vsccc: right-click a folder (or its empty background) to use it"
 }
 
@@ -548,6 +855,7 @@ function Remove-DataDirDetached {
 function Uninstall-Menu {
     Remove-Item -Path 'HKCU:\Software\Classes\Directory\shell\VSCCCSandbox' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -Path 'HKCU:\Software\Classes\Directory\Background\shell\VSCCCSandbox' -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -Path 'HKCU:\Software\Classes\SystemFileAssociations\.code-workspace\shell\VSCCCWorkspace' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-PathShim
     $data = Get-DataDir
     if (Test-Path -LiteralPath $data) {
@@ -571,16 +879,45 @@ function Show-Usage {
     exit 2
 }
 
-# 'open DIR' behaves like 'up NAME WORKSPACE', with NAME derived from the folder.
+# 'open' behaves like 'up NAME WORKSPACE', with NAME derived from the target
+# directory or .code-workspace file unless --name is given.
 if ($cmd -eq 'open') {
     $target = if ($positional.Count -ge 2) { $positional[1] } else { (Get-Location).Path }
-    if (-not (Test-Path -LiteralPath $target -PathType Container)) {
-        Write-Err "vsccc: not a directory: $target"
+    if (Test-Path -LiteralPath $target -PathType Container) {
+        $workspace = (Resolve-Path -LiteralPath $target).Path
+        if ($nameFlagSet) {
+            $name = $nameFlag
+        } else {
+            $name = Get-SandboxName $workspace
+        }
+        $cmd = 'up'
+    } elseif (Test-IsWorkspaceFile $target) {
+        $plan = Get-WorkspaceMountPlan $target
+        $workspaceFile = $plan.WorkspaceFile
+        $workspaceRoots = @($plan.Roots)
+        $workspaceMode = $true
+        if ($nameFlagSet) {
+            $name = $nameFlag
+            $nameExplicit = $true
+        } else {
+            $name = Get-WorkspaceSandboxName $workspaceFile
+            $nameExplicit = $false
+        }
+        $cmd = 'up'
+    } else {
+        Write-Err "vsccc: not a directory or .code-workspace file: $target"
         exit 2
     }
-    $workspace = (Resolve-Path -LiteralPath $target).Path
-    $name = Get-SandboxName $workspace
-    $cmd = 'up'
+}
+
+# 'up NAME FILE.code-workspace' uses the same workspace-file mode. NAME is
+# explicit here because it was supplied as the positional argument.
+if ($cmd -eq 'up' -and (Test-IsWorkspaceFile $workspace)) {
+    $plan = Get-WorkspaceMountPlan $workspace
+    $workspaceFile = $plan.WorkspaceFile
+    $workspaceRoots = @($plan.Roots)
+    $workspaceMode = $true
+    $nameExplicit = $true
 }
 
 if ($cmd -in @('up', 'down', 'rm', 'ls')) {
@@ -601,9 +938,38 @@ switch ($cmd) {
         if ($needKey) {
             if (-not (Set-ApiKey)) { exit 1 }
         }
+        # A derived workspace-file name that already belongs to a different
+        # workspace file (or an unknown sandbox) gets a numeric suffix instead
+        # of colliding with or destroying that sandbox.
+        if ($workspaceMode -and -not $nameExplicit) {
+            $baseName = $name
+            $suffix = 2
+            while (Test-SandboxExists $name) {
+                $existingWs = Get-StateWorkspace $name
+                if ($existingWs -and ($existingWs -ieq $workspaceFile)) { break }
+                $name = "$baseName-$suffix"
+                $suffix++
+            }
+        }
+        $desiredState = ''
+        if ($workspaceMode) {
+            $desiredState = Get-StateContent 'workspace' $workspaceFile $workspaceRoots
+        }
+        $existed = Test-SandboxExists $name
+        $needRecreate = $false
+        if ($workspaceMode -and $existed) {
+            if ($nameExplicit) {
+                if (-not (Test-StateMatches $name $desiredState)) { $needRecreate = $true }
+            } else {
+                $existingWs = Get-StateWorkspace $name
+                if ($existingWs -and ($existingWs -ieq $workspaceFile) -and (-not (Test-StateMatches $name $desiredState))) {
+                    $needRecreate = $true
+                }
+            }
+        }
         # --local-kit and --docker-base only take effect when the sandbox is
         # created. Attaching cannot apply them, so fail instead of ignoring them.
-        if (Test-SandboxExists $name) {
+        if ($existed -and -not $needRecreate) {
             $createOnly = @()
             if ($localKit) { $createOnly += '--local-kit' }
             if ($dockerBase) { $createOnly += '--docker-base' }
@@ -621,6 +987,12 @@ switch ($cmd) {
                 exit 0
             }
         } else {
+            if ($needRecreate) {
+                Write-Host "vsccc: recreating '$name' with updated mounts"
+                & sbx rm --force $name
+                $rmExit = $LASTEXITCODE
+                if ($rmExit -ne 0) { exit $rmExit }
+            }
             # Authorize the key. The approval lives in credentials.yaml and is
             # only read when the sandbox is created, so it must exist by now.
             if (-not (Test-BindingPresent)) {
@@ -629,11 +1001,35 @@ switch ($cmd) {
         }
         # A local checkout is not governed by kit.allowedSources.
         if (-not $localKit) { Confirm-AllowedSource $kitRef }
-        $resolved = (Resolve-Path -LiteralPath $workspace).Path
         $kitArgs = @()
         if ($dockerBase) {
             $kitArgs = @('--kit-arg', "baseImage=$shellDockerImage")
         }
+        if ($workspaceMode) {
+            $primary = $workspaceRoots[0]
+            $rootArgs = @($workspaceRoots)
+            try {
+                Push-Location -LiteralPath $primary
+                # One launch creates the sandbox or attaches to it. Workspace
+                # paths are mounted only on create; attaching keeps the original
+                # mounts.
+                if ($existed -and -not $needRecreate) {
+                    & sbx run -d --name $name $kitRef @kitArgs
+                } else {
+                    & sbx run -d --name $name $kitRef @rootArgs @kitArgs
+                }
+                $runExit = $LASTEXITCODE
+            } finally {
+                Pop-Location
+            }
+            if ($runExit -ne 0) { exit $runExit }
+            if (-not $existed -or $needRecreate) {
+                Write-StateFile $name $desiredState
+            }
+            Open-VSCode $name $workspaceFile
+            exit 0
+        }
+        $resolved = (Resolve-Path -LiteralPath $workspace).Path
         # One launch creates the sandbox or attaches to it. Running from the
         # requested workspace mounts it on create; an existing sandbox keeps the
         # workspace it was created with, so reconnect works from any directory
@@ -646,6 +1042,10 @@ switch ($cmd) {
             Pop-Location
         }
         if ($runExit -ne 0) { exit $runExit }
+        if (-not $existed) {
+            $folderState = Get-StateContent -Kind 'folder' -Workspace $resolved -Mounts @($resolved)
+            Write-StateFile $name $folderState
+        }
         $folder = Get-SandboxFolder $name
         if (-not $folder) { $folder = $fallbackFolder }
         Open-VSCode $name $folder
@@ -656,7 +1056,14 @@ switch ($cmd) {
     }
     'rm' {
         & sbx rm --force $name
-        exit $LASTEXITCODE
+        $rmExit = $LASTEXITCODE
+        if ($rmExit -eq 0) {
+            $stateFile = Get-StateFile $name
+            if (Test-Path -LiteralPath $stateFile -PathType Leaf) {
+                Remove-Item -LiteralPath $stateFile -Force -ErrorAction SilentlyContinue
+            }
+        }
+        exit $rmExit
     }
     'ls' {
         & sbx ls

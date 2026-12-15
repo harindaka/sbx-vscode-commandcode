@@ -3,7 +3,8 @@
 #
 # Usage:
 #   vsccc up [--api-key] [--docker-base] [--local-kit PATH] [NAME] [WORKSPACE]
-#   vsccc open [DIR]                    # open DIR in a sandbox named after it
+#   vsccc open [--name NAME] [DIR | FILE.code-workspace]
+#                                       # open DIR or a VS Code workspace file in a sandbox
 #   vsccc down [NAME]
 #   vsccc rm [NAME]
 #   vsccc ls
@@ -18,6 +19,13 @@
 # connecting it runs 'sbx setup ssh', which writes the Host *.sbx entry Remote -
 # SSH resolves the sandbox through; that entry is a prerequisite, not a manual
 # one-time step.
+#
+# WORKSPACE may also be a .code-workspace file. Its folders are resolved
+# relative to the file, and the file's parent directory is mounted read-write
+# alongside every resolved folder outside it, so the workspace file is editable
+# and relative folder paths work. Sandboxes created for a workspace file are
+# named after its path and reused when opened again; if the mount set changed,
+# the sandbox is recreated with the new mounts.
 #
 # Defaults: NAME=command-code-agent, WORKSPACE=$PWD,
 #           KIT=ghcr.io/harindaka/sbx-vscode-commandcode:0.2.7
@@ -44,11 +52,26 @@ docker_base=0
 local_kit=0
 api_key=0
 from_url=""
+name_flag=""
+name_flag_set=0
 positional=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --api-key) api_key=1 ;;
         --docker-base) docker_base=1 ;;
+        --name)
+            [ "$#" -ge 2 ] || {
+                echo "vsccc: --name needs a sandbox name" >&2
+                exit 2
+            }
+            name_flag="$2"
+            name_flag_set=1
+            shift
+            ;;
+        --name=*)
+            name_flag="${1#*=}"
+            name_flag_set=1
+            ;;
         --from)
             [ "$#" -ge 2 ] || {
                 echo "vsccc: --from needs a URL" >&2
@@ -79,6 +102,22 @@ done
 cmd="${positional[0]:-}"
 name="${positional[1]:-$default_name}"
 workspace="${positional[2]:-$PWD}"
+
+if [ "$name_flag_set" = 1 ]; then
+    if [ "$cmd" != open ]; then
+        echo "vsccc: --name is only valid with 'open'" >&2
+        exit 2
+    fi
+    if [ -z "$name_flag" ]; then
+        echo "vsccc: --name needs a non-empty sandbox name" >&2
+        exit 2
+    fi
+fi
+
+workspace_mode=0
+workspace_file=""
+workspace_roots=()
+name_explicit=0
 
 # Read the workspace path the kit linked /home/agent/workspace to. It equals
 # the host path on Linux/macOS bind mounts, so VS Code opens the real folder.
@@ -340,6 +379,408 @@ sandbox_name() {
     printf 'vsccc-%s-%s\n' "$slug" "$hash"
 }
 
+is_workspace_file() {
+    [ -f "$1" ] || return 1
+    case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+        *.code-workspace) return 0 ;;
+    esac
+    return 1
+}
+
+canonical_file() {
+    local file="$1" dir base
+    [ -f "$file" ] || return 1
+    dir="$(cd -- "$(dirname -- "$file")" 2>/dev/null && pwd -P)" || return 1
+    base="$(basename -- "$file")"
+    printf '%s/%s\n' "${dir%/}" "$base"
+}
+
+# Sandbox name for a .code-workspace file: 'vsccc-ws-<slug>-<hash>' where the
+# hash is derived from the canonical file path, so two workspace files with the
+# same basename in different directories get separate sandboxes.
+workspace_sandbox_name() {
+    local file="$1" base lower leaf slug hash
+    base="$(basename -- "$file")"
+    lower="$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')"
+    case "$lower" in
+        *.code-workspace) leaf="${lower%.code-workspace}" ;;
+        *) leaf="$lower" ;;
+    esac
+    slug="$(printf '%s' "$leaf" | sed 's/[^a-z0-9][^a-z0-9]*/-/g; s/^-*//; s/-*$//' | cut -c1-24)"
+    [ -n "$slug" ] || slug=workspace
+    hash="$(printf '%s' "$file" | cksum | awk '{ printf "%06d", $1 % 1000000 }')"
+    printf 'vsccc-ws-%s-%s\n' "$slug" "$hash"
+}
+
+is_ancestor() {
+    local a="$1" b="$2"
+    [ "$a" = "$b" ] && return 0
+    if [ "$a" = "/" ]; then
+        case "$b" in
+            /*) return 0 ;;
+        esac
+        return 1
+    fi
+    case "$b" in
+        "$a"/*) return 0 ;;
+    esac
+    return 1
+}
+
+state_dir() {
+    printf '%s/sandboxes\n' "$(data_dir)"
+}
+
+state_file() {
+    printf '%s/%s\n' "$(state_dir)" "$1"
+}
+
+state_content() {
+    local kind="$1" ws="$2" r
+    shift 2
+    printf 'kind=%s\nworkspace=%s' "$kind" "$ws"
+    for r in "$@"; do
+        printf '\nmount=%s' "$r"
+    done
+}
+
+state_matches() {
+    local name="$1" content="$2" file
+    file="$(state_file "$name")"
+    [ -f "$file" ] || return 1
+    [ "$(cat -- "$file")" = "$content" ]
+}
+
+state_workspace() {
+    local file line
+    file="$(state_file "$1")"
+    [ -f "$file" ] || return 1
+    while IFS= read -r line; do
+        case "$line" in
+            workspace=*) printf '%s\n' "${line#workspace=}"; return 0 ;;
+        esac
+    done < "$file"
+    return 1
+}
+
+write_state() {
+    local name="$1" content="$2" file dir tmp
+    file="$(state_file "$name")"
+    dir="$(dirname -- "$file")"
+    mkdir -p -- "$dir"
+    tmp="$file.tmp.$$"
+    printf '%s\n' "$content" > "$tmp"
+    mv -f -- "$tmp" "$file"
+}
+
+# Parse a .code-workspace (JSONC) file and populate workspace_file and
+# workspace_roots. Folders are resolved relative to the workspace file; its
+# parent directory is mounted too so the file stays editable and relative paths
+# resolve. Nested roots are dropped so no path is mounted twice.
+load_workspace_file() {
+    local file="$1" dir parsed line
+    workspace_file="$(canonical_file "$file")" || {
+        echo "vsccc: cannot resolve workspace file: $file" >&2
+        return 1
+    }
+    if ! parsed="$(awk '
+function err(msg) { printf "vsccc: %s\n", msg > "/dev/stderr"; exit 1 }
+function decode_unicode(hex,   k, d, code) {
+    code = 0
+    for (k = 1; k <= 4; k++) {
+        d = index("0123456789abcdef", tolower(substr(hex, k, 1))) - 1
+        if (d < 0) return "?"
+        code = code * 16 + d
+    }
+    if (code == 0) return ""
+    if (code < 128) return sprintf("%c", code)
+    return "?"
+}
+function is_punct(ch) { return (p <= nt && tok_type[p] == 2 && tok_val[p] == ch) }
+function expect_punct(ch) {
+    if (!is_punct(ch)) err("malformed workspace file: expected " ch)
+    p++
+}
+function take_string(   v) {
+    if (!(p <= nt && tok_type[p] == 1)) err("malformed workspace file: expected a string")
+    v = tok_val[p]
+    p++
+    return v
+}
+function skip_object(   key) {
+    expect_punct("{")
+    if (is_punct("}")) { p++; return }
+    while (1) {
+        take_string()
+        expect_punct(":")
+        skip_value()
+        if (is_punct(",")) {
+            p++
+            if (is_punct("}")) { p++; return }
+            continue
+        }
+        if (is_punct("}")) { p++; return }
+        err("malformed workspace file: expected , or }")
+    }
+}
+function skip_array() {
+    expect_punct("[")
+    if (is_punct("]")) { p++; return }
+    while (1) {
+        skip_value()
+        if (is_punct(",")) {
+            p++
+            if (is_punct("]")) { p++; return }
+            continue
+        }
+        if (is_punct("]")) { p++; return }
+        err("malformed workspace file: expected , or ]")
+    }
+}
+function skip_value(   t, c) {
+    if (p > nt) err("unexpected end of workspace file")
+    t = tok_type[p]
+    if (t == 1 || t == 3) { p++; return }
+    if (t != 2) err("malformed workspace file")
+    c = tok_val[p]
+    if (c == "{") { skip_object(); return }
+    if (c == "[") { skip_array(); return }
+    err("malformed workspace file")
+}
+function parse_folder_object(   key, v, had_path) {
+    if (!is_punct("{")) err("workspace folder entry must be an object")
+    p++
+    had_path = 0
+    if (is_punct("}")) {
+        p++
+        err("workspace folder entry has no path")
+    }
+    while (1) {
+        key = take_string()
+        expect_punct(":")
+        if (key == "path") {
+            v = take_string()
+            print v
+            had_path = 1
+        } else {
+            skip_value()
+        }
+        if (is_punct(",")) {
+            p++
+            if (is_punct("}")) {
+                p++
+                if (!had_path) err("workspace folder entry has no path")
+                return
+            }
+            continue
+        }
+        if (is_punct("}")) {
+            p++
+            if (!had_path) err("workspace folder entry has no path")
+            return
+        }
+        err("malformed workspace file: expected , or }")
+    }
+}
+function parse_folders_array() {
+    expect_punct("[")
+    if (is_punct("]")) { p++; return }
+    while (1) {
+        parse_folder_object()
+        if (is_punct(",")) {
+            p++
+            if (is_punct("]")) { p++; return }
+            continue
+        }
+        if (is_punct("]")) { p++; return }
+        err("malformed workspace file: expected , or ]")
+    }
+}
+function parse_root(   key) {
+    if (!is_punct("{")) err("workspace file must contain a JSON object")
+    p++
+    if (is_punct("}")) { p++; return }
+    while (1) {
+        key = take_string()
+        expect_punct(":")
+        if (key == "folders") parse_folders_array()
+        else skip_value()
+        if (is_punct(",")) {
+            p++
+            if (is_punct("}")) { p++; return }
+            continue
+        }
+        if (is_punct("}")) { p++; return }
+        err("malformed workspace file: expected , or }")
+    }
+}
+{
+    src = src $0 "\n"
+}
+END {
+    n = length(src)
+    i = 1
+    nt = 0
+    while (i <= n) {
+        c = substr(src, i, 1)
+        if (c == " " || c == "\t" || c == "\r" || c == "\n") { i++; continue }
+        if (c == "/" && substr(src, i + 1, 1) == "/") {
+            i += 2
+            while (i <= n && substr(src, i, 1) != "\n") i++
+            continue
+        }
+        if (c == "/" && substr(src, i + 1, 1) == "*") {
+            i += 2
+            while (i <= n && !(substr(src, i, 1) == "*" && substr(src, i + 1, 1) == "/")) i++
+            if (i > n) err("unterminated block comment in workspace file")
+            i += 2
+            continue
+        }
+        if (c == "\"") {
+            i++
+            s = ""
+            closed = 0
+            while (i <= n) {
+                c = substr(src, i, 1)
+                if (c == "\"") { i++; closed = 1; break }
+                if (c == "\\") {
+                    i++
+                    if (i > n) break
+                    e = substr(src, i, 1)
+                    if (e == "\"") { s = s "\""; i++ }
+                    else if (e == "\\") { s = s "\\"; i++ }
+                    else if (e == "/") { s = s "/"; i++ }
+                    else if (e == "b") { s = s "\b"; i++ }
+                    else if (e == "f") { s = s "\f"; i++ }
+                    else if (e == "n") { s = s "\n"; i++ }
+                    else if (e == "r") { s = s "\r"; i++ }
+                    else if (e == "t") { s = s "\t"; i++ }
+                    else if (e == "u") {
+                        hex = substr(src, i + 1, 4)
+                        if (length(hex) < 4) err("bad unicode escape in workspace file")
+                        s = s decode_unicode(hex)
+                        i += 5
+                    }
+                    else { s = s e; i++ }
+                    continue
+                }
+                s = s c
+                i++
+            }
+            if (!closed) err("unterminated string in workspace file")
+            tok_type[++nt] = 1
+            tok_val[nt] = s
+            continue
+        }
+        if (index("{}[]:,", c) > 0) {
+            tok_type[++nt] = 2
+            tok_val[nt] = c
+            i++
+            continue
+        }
+        start = i
+        while (i <= n) {
+            c = substr(src, i, 1)
+            if (c == " " || c == "\t" || c == "\r" || c == "\n" || c == "\"" || c == "/" || index("{}[]:,", c) > 0) break
+            i++
+        }
+        if (i == start) err("unexpected character in workspace file")
+        tok_type[++nt] = 3
+        tok_val[nt] = substr(src, start, i - start)
+    }
+    p = 1
+    parse_root()
+    if (p <= nt) err("unexpected content after workspace document")
+    exit 0
+}' "$workspace_file")"; then
+        echo "vsccc: cannot parse workspace file: $workspace_file" >&2
+        return 1
+    fi
+    local folders=()
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        folders+=("$line")
+    done <<EOF
+$parsed
+EOF
+    if [ "${#folders[@]}" -eq 0 ]; then
+        echo "vsccc: no folders found in workspace file: $workspace_file" >&2
+        return 1
+    fi
+    dir="$(dirname -- "$workspace_file")"
+    local resolved=() p abs
+    for p in "${folders[@]}"; do
+        case "$p" in
+            /*) abs="$p" ;;
+            *) abs="$dir/$p" ;;
+        esac
+        if [ ! -d "$abs" ]; then
+            echo "vsccc: workspace folder not found: $p (resolved: $abs)" >&2
+            return 1
+        fi
+        abs="$(cd -- "$abs" 2>/dev/null && pwd -P)" || {
+            echo "vsccc: cannot resolve workspace folder: $p" >&2
+            return 1
+        }
+        resolved+=("$abs")
+    done
+    local parent
+    parent="$(cd -- "$dir" 2>/dev/null && pwd -P)" || {
+        echo "vsccc: cannot resolve workspace directory: $dir" >&2
+        return 1
+    }
+    local candidates=("${resolved[@]}" "$parent")
+    local minimal=() c o keep dup m found
+    for c in "${candidates[@]}"; do
+        dup=0
+        for m in "${minimal[@]}"; do
+            if [ "$m" = "$c" ]; then dup=1; break; fi
+        done
+        [ "$dup" = 0 ] || continue
+        keep=1
+        for o in "${candidates[@]}"; do
+            if [ "$o" != "$c" ] && is_ancestor "$o" "$c"; then
+                keep=0
+                break
+            fi
+        done
+        [ "$keep" = 1 ] && minimal+=("$c")
+    done
+    if [ "${#minimal[@]}" -eq 0 ]; then
+        echo "vsccc: could not determine mounts for workspace file: $workspace_file" >&2
+        return 1
+    fi
+    local primary=""
+    for m in "${minimal[@]}"; do
+        if is_ancestor "$m" "${resolved[0]}"; then
+            primary="$m"
+            break
+        fi
+    done
+    [ -n "$primary" ] || primary="${minimal[0]}"
+    workspace_roots=("$primary")
+    for c in "${candidates[@]}"; do
+        [ "$c" = "$primary" ] && continue
+        found=0
+        for m in "${minimal[@]}"; do
+            if [ "$m" = "$c" ]; then found=1; break; fi
+        done
+        [ "$found" = 1 ] || continue
+        dup=0
+        for m in "${workspace_roots[@]}"; do
+            if [ "$m" = "$c" ]; then dup=1; break; fi
+        done
+        [ "$dup" = 0 ] && workspace_roots+=("$c")
+    done
+    for m in "${workspace_roots[@]}"; do
+        if [ "$m" = "/" ]; then
+            echo "vsccc: refusing to mount the filesystem root for $workspace_file" >&2
+            return 1
+        fi
+    done
+    return 0
+}
+
 # The generated launcher runs the installed helper with its own directory as the
 # target, chosen either from the file manager's selection or the folder the menu
 # was opened in. It opens a terminal first because the first 'up' prompts for the
@@ -356,7 +797,10 @@ here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 
 target="${1:-}"
 [ -n "$target" ] || exit 1
-[ -d "$target" ] || target="$(dirname -- "$target")"
+case "$(printf '%s' "$target" | tr '[:upper:]' '[:lower:]')" in
+    *.code-workspace) [ -f "$target" ] || target="$(dirname -- "$target")" ;;
+    *) [ -d "$target" ] || target="$(dirname -- "$target")" ;;
+esac
 
 cmd="$(printf '%q ' "$here/vsccc.sh" open "$target")"
 osascript - "$cmd" <<'APPLESCRIPT'
@@ -379,7 +823,10 @@ here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 
 target="${1:-}"
 [ -n "$target" ] || exit 1
-[ -d "$target" ] || target="$(dirname -- "$target")"
+case "$(printf '%s' "$target" | tr '[:upper:]' '[:lower:]')" in
+    *.code-workspace) [ -f "$target" ] || target="$(dirname -- "$target")" ;;
+    *) [ -d "$target" ] || target="$(dirname -- "$target")" ;;
+esac
 
 cmd="$(printf '%q ' "$here/vsccc.sh" open "$target")"
 
@@ -460,8 +907,102 @@ MENU
     chmod +x "$dir/vsccc-sandbox.desktop"
 }
 
+write_workspace_mime() {
+    local dir="$HOME/.local/share/mime/packages"
+    mkdir -p -- "$dir"
+    cat > "$dir/vsccc-workspace.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-vscode-workspace">
+    <comment>VS Code workspace</comment>
+    <glob pattern="*.code-workspace"/>
+  </mime-type>
+</mime-info>
+XML
+    if command -v update-mime-database >/dev/null 2>&1; then
+        update-mime-database "$HOME/.local/share/mime" >/dev/null 2>&1 || true
+    fi
+}
+
+write_dolphin_workspace_menu() {
+    local dir="$1" launcher="$2"
+    mkdir -p -- "$dir"
+    expand_launcher "$launcher" > "$dir/vsccc-workspace.desktop" <<'MENU'
+[Desktop Entry]
+Type=Service
+Name=VSCCC
+MimeType=application/x-vscode-workspace;
+Actions=open-with-vsccc;
+X-KDE-ServiceTypes=KonqPopupMenu/Plugin
+X-KDE-Priority=TopLevel
+
+[Desktop Action open-with-vsccc]
+Name=Open with VSCCC
+Icon=utilities-terminal
+Exec="__LAUNCHER__" %f
+MENU
+    chmod +x "$dir/vsccc-workspace.desktop"
+}
+
+# Nautilus/Nemo/Caja scripts cannot be hidden for other file types, so the
+# workspace-file entry is a small menu-provider Python extension instead.
+write_python_extension() {
+    local dir="$1" launcher="$2" module="$3" launcher_py
+    launcher_py="$(printf '%s' "$launcher" | sed "s/\\\\/\\\\\\\\/g; s/'/\\\\'/g")"
+    mkdir -p -- "$dir"
+    cat > "$dir/vsccc-workspace.py" <<PY
+# Generated by 'vsccc install'. Shows "Open with VSCCC" for .code-workspace files.
+import subprocess
+from gi.repository import ${module}, GObject
+
+LAUNCHER = '${launcher_py}'
+
+
+class VscccWorkspaceMenu(GObject.GObject, ${module}.MenuProvider):
+    def _workspace_path(self, files):
+        if len(files) != 1:
+            return None
+        f = files[0]
+        try:
+            if f.is_directory():
+                return None
+        except Exception:
+            pass
+        if not f.get_name().lower().endswith('.code-workspace'):
+            return None
+        try:
+            return f.get_location().get_path()
+        except Exception:
+            return None
+
+    def _open(self, menu, path):
+        if path:
+            subprocess.Popen([LAUNCHER, path])
+
+    def get_file_items(self, *args):
+        path = self._workspace_path(args[-1])
+        if not path:
+            return []
+        item = ${module}.MenuItem(
+            name='VSCCC::OpenWithVSCCC',
+            label='Open with VSCCC',
+        )
+        item.connect('activate', self._open, path)
+        return [item]
+
+    def get_background_items(self, *args):
+        return []
+PY
+    echo "vsccc: added the .code-workspace context-menu extension for $module in $dir"
+}
+
+python_binding_available() {
+    command -v python3 >/dev/null 2>&1 || return 1
+    python3 -c "import gi; from gi.repository import $1" >/dev/null 2>&1
+}
+
 install_linux_menu() {
-    local data="$1" entry mgr dir found=0
+    local data="$1" entry mgr dir found=0 module hint extdir
     local launcher="$data/open-in-sandbox.sh"
     write_launcher "$launcher" Linux
     for entry in "nautilus:$HOME/.local/share/nautilus/scripts" \
@@ -472,12 +1013,36 @@ install_linux_menu() {
         if command -v -- "$mgr" >/dev/null 2>&1; then
             write_file_manager_script "$dir" "$launcher"
             echo "vsccc: added the context-menu script for $mgr in $dir"
+            case "$mgr" in
+                nautilus)
+                    module=Nautilus
+                    hint=python3-nautilus
+                    extdir="$HOME/.local/share/nautilus-python/extensions"
+                    ;;
+                nemo)
+                    module=Nemo
+                    hint=nemo-python
+                    extdir="$HOME/.local/share/nemo-python/extensions"
+                    ;;
+                *)
+                    module=Caja
+                    hint=python3-caja
+                    extdir="$HOME/.local/share/caja-python/extensions"
+                    ;;
+            esac
+            write_python_extension "$extdir" "$launcher" "$module"
+            if ! python_binding_available "$module"; then
+                echo "vsccc: the '.code-workspace' menu entry for $mgr needs $hint (not detected)" >&2
+            fi
             found=1
         fi
     done
     if command -v dolphin >/dev/null 2>&1; then
         write_dolphin_menu "$HOME/.local/share/kio/servicemenus" "$launcher"
         write_dolphin_menu "$HOME/.local/share/kservices5/ServiceMenus" "$launcher"
+        write_dolphin_workspace_menu "$HOME/.local/share/kio/servicemenus" "$launcher"
+        write_dolphin_workspace_menu "$HOME/.local/share/kservices5/ServiceMenus" "$launcher"
+        write_workspace_mime
         echo "vsccc: added the context menu for dolphin"
         found=1
     fi
@@ -662,6 +1227,44 @@ WFLOG
     echo "vsccc: installed the Finder Quick Action 'Open in VSCCC Sandbox'"
 }
 
+write_macos_workspace_app() {
+    local launcher="$1" apps="$HOME/Applications" app="$HOME/Applications/VSCCC.app"
+    local script esc plist lsreg
+    mkdir -p -- "$apps"
+    rm -rf -- "$app"
+    esc="$(printf '%s' "$launcher" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    script="$(mktemp -t vsccc-applescript)"
+    cat > "$script" <<APPLESCRIPT
+on open theFiles
+	set launcherPath to "$esc"
+	repeat with f in theFiles
+		set p to POSIX path of f
+		do shell script "/bin/bash " & quoted form of launcherPath & " " & quoted form of p
+	end repeat
+end open
+APPLESCRIPT
+    if ! osacompile -o "$app" "$script" 2>/dev/null; then
+        rm -f -- "$script"
+        echo "vsccc: could not create the Finder 'VSCCC' application" >&2
+        return 1
+    fi
+    rm -f -- "$script"
+    plist="$app/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Delete :CFBundleDocumentTypes" "$plist" >/dev/null 2>&1 || true
+    /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes array" "$plist"
+    /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0 dict" "$plist"
+    /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0:CFBundleTypeName string VS Code Workspace" "$plist"
+    /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0:CFBundleTypeRole string Editor" "$plist"
+    /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0:LSHandlerRank string Alternate" "$plist"
+    /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0:CFBundleTypeExtensions array" "$plist"
+    /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0:CFBundleTypeExtensions:0 string code-workspace" "$plist"
+    lsreg="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    if [ -x "$lsreg" ]; then
+        "$lsreg" -f "$app" >/dev/null 2>&1 || true
+    fi
+    echo "vsccc: installed the Finder 'Open With > VSCCC' app for .code-workspace files"
+}
+
 # URL the helper is published at, for this kit version.
 release_url() {
     local version="${kit_ref##*:}"
@@ -755,13 +1358,14 @@ install_menu() {
     case "$(uname -s)" in
         Darwin) write_launcher "$data/open-in-sandbox.sh" Darwin
                 write_macos_service "$data/open-in-sandbox.sh"
+                write_macos_workspace_app "$data/open-in-sandbox.sh"
                 echo "vsccc: Finder shows it under Quick Actions (or Services) after it refreshes" >&2 ;;
         *) install_linux_menu "$data" ;;
     esac
 }
 
 uninstall_menu() {
-    local data entry dir
+    local data entry dir lsreg
     data="$(data_dir)"
     for entry in "nautilus:$HOME/.local/share/nautilus/scripts" \
                  "nemo:$HOME/.local/share/nemo/scripts" \
@@ -778,11 +1382,40 @@ uninstall_menu() {
             rm -f -- "$dir/vsccc-sandbox.desktop"
             echo "vsccc: removed the context menu from $dir"
         fi
+        if [ -e "$dir/vsccc-workspace.desktop" ]; then
+            rm -f -- "$dir/vsccc-workspace.desktop"
+            echo "vsccc: removed the .code-workspace context menu from $dir"
+        fi
     done
+    for dir in "$HOME/.local/share/nautilus-python/extensions" \
+               "$HOME/.local/share/nemo-python/extensions" \
+               "$HOME/.local/share/caja-python/extensions"; do
+        if [ -e "$dir/vsccc-workspace.py" ]; then
+            rm -f -- "$dir/vsccc-workspace.py"
+            echo "vsccc: removed the .code-workspace extension from $dir"
+        fi
+    done
+    dir="$HOME/.local/share/mime/packages/vsccc-workspace.xml"
+    if [ -e "$dir" ]; then
+        rm -f -- "$dir"
+        if command -v update-mime-database >/dev/null 2>&1; then
+            update-mime-database "$HOME/.local/share/mime" >/dev/null 2>&1 || true
+        fi
+        echo "vsccc: removed the .code-workspace MIME definition"
+    fi
     dir="$HOME/Library/Services/Open in VSCCC Sandbox.workflow"
     if [ -e "$dir" ]; then
         rm -rf -- "$dir"
         echo "vsccc: removed the Finder Quick Action"
+    fi
+    dir="$HOME/Applications/VSCCC.app"
+    if [ -e "$dir" ]; then
+        lsreg="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+        if [ -x "$lsreg" ]; then
+            "$lsreg" -u "$dir" >/dev/null 2>&1 || true
+        fi
+        rm -rf -- "$dir"
+        echo "vsccc: removed the Finder VSCCC application"
     fi
     remove_path_link "$data"
     if [ -d "$data" ]; then
@@ -792,18 +1425,51 @@ uninstall_menu() {
     echo "vsccc: restart the file manager to drop the menu entry" >&2
 }
 
-# 'open DIR' behaves like 'up NAME WORKSPACE', with NAME derived from the folder.
+# 'open' behaves like 'up NAME WORKSPACE', with NAME derived from the target
+# directory or .code-workspace file unless --name is given.
 if [ "$cmd" = open ]; then
-    workspace="${positional[1]:-$PWD}"
-    if [ ! -d "$workspace" ]; then
-        echo "vsccc: not a directory: $workspace" >&2
+    target="${positional[1]:-$PWD}"
+    if [ -d "$target" ]; then
+        workspace="$(cd -- "$target" 2>/dev/null && pwd -P)" || {
+            echo "vsccc: cannot resolve directory: $target" >&2
+            exit 2
+        }
+        if [ "$name_flag_set" = 1 ]; then
+            name="$name_flag"
+        else
+            name="$(sandbox_name "$workspace")" || {
+                echo "vsccc: cannot resolve $workspace" >&2
+                exit 2
+            }
+        fi
+        cmd=up
+    elif is_workspace_file "$target"; then
+        if ! load_workspace_file "$target"; then
+            exit 2
+        fi
+        workspace_mode=1
+        if [ "$name_flag_set" = 1 ]; then
+            name="$name_flag"
+            name_explicit=1
+        else
+            name="$(workspace_sandbox_name "$workspace_file")"
+            name_explicit=0
+        fi
+        cmd=up
+    else
+        echo "vsccc: not a directory or .code-workspace file: $target" >&2
         exit 2
     fi
-    name="$(sandbox_name "$workspace")" || {
-        echo "vsccc: cannot resolve $workspace" >&2
+fi
+
+# 'up NAME FILE.code-workspace' uses the same workspace-file mode. NAME is
+# explicit here because it was supplied as the positional argument.
+if [ "$cmd" = up ] && is_workspace_file "$workspace"; then
+    if ! load_workspace_file "$workspace"; then
         exit 2
-    }
-    cmd=up
+    fi
+    workspace_mode=1
+    name_explicit=1
 fi
 
 case "$cmd" in
@@ -841,9 +1507,44 @@ case "$cmd" in
             fi
             store_api_key || exit 1
         fi
+        # A derived workspace-file name that already belongs to a different
+        # workspace file (or an unknown sandbox) gets a numeric suffix instead
+        # of colliding with or destroying that sandbox.
+        if [ "$workspace_mode" = 1 ] && [ "$name_explicit" = 0 ]; then
+            base_name="$name"
+            suffix=2
+            while sandbox_exists "$name"; do
+                existing_ws="$(state_workspace "$name" 2>/dev/null || true)"
+                [ "$existing_ws" = "$workspace_file" ] && break
+                name="${base_name}-${suffix}"
+                suffix=$((suffix + 1))
+            done
+        fi
+        desired_state=""
+        if [ "$workspace_mode" = 1 ]; then
+            desired_state="$(state_content workspace "$workspace_file" "${workspace_roots[@]}")"
+        fi
+        existed=0
+        if sandbox_exists "$name"; then
+            existed=1
+        fi
+        need_recreate=0
+        if [ "$workspace_mode" = 1 ] && [ "$existed" = 1 ]; then
+            if [ "$name_explicit" = 1 ]; then
+                if ! state_matches "$name" "$desired_state"; then
+                    need_recreate=1
+                fi
+            else
+                existing_ws="$(state_workspace "$name" 2>/dev/null || true)"
+                if [ "$existing_ws" = "$workspace_file" ] &&
+                   ! state_matches "$name" "$desired_state"; then
+                    need_recreate=1
+                fi
+            fi
+        fi
         # --local-kit and --docker-base only take effect when the sandbox is
         # created. Attaching cannot apply them, so fail instead of ignoring them.
-        if sandbox_exists "$name"; then
+        if [ "$existed" = 1 ] && [ "$need_recreate" = 0 ]; then
             create_only=()
             [ "$local_kit" = 1 ] && create_only+=(--local-kit)
             [ "$docker_base" = 1 ] && create_only+=(--docker-base)
@@ -862,6 +1563,10 @@ case "$cmd" in
                 exit 0
             fi
         else
+            if [ "$need_recreate" = 1 ]; then
+                echo "vsccc: recreating '$name' with updated mounts" >&2
+                sbx rm --force "$name"
+            fi
             # Authorize the key. The approval lives in credentials.yaml and is
             # only read when the sandbox is created, so it must exist by now.
             if ! binding_present; then
@@ -872,17 +1577,32 @@ case "$cmd" in
         if [ "$local_kit" = 0 ]; then
             ensure_allowed_source "$kit_ref"
         fi
-        workspace="$(cd "$workspace" && pwd)"
         kit_args=()
         if [ "$docker_base" = 1 ]; then
             kit_args+=(--kit-arg "baseImage=$shell_docker_image")
         fi
-        # One launch creates the sandbox or attaches to it. Running from the
-        # requested workspace mounts it on create; an existing sandbox keeps the
-        # workspace it was created with, so reconnect works from any directory
-        # (sbx rejects a new workspace path on attach).
+        if [ "$workspace_mode" = 1 ]; then
+            cd -- "${workspace_roots[0]}"
+            # One launch creates the sandbox or attaches to it. Workspace paths
+            # are mounted only on create; attaching keeps the original mounts.
+            if [ "$existed" = 1 ] && [ "$need_recreate" = 0 ]; then
+                sbx run -d --name "$name" "$kit_ref" ${kit_args[@]+"${kit_args[@]}"}
+            else
+                sbx run -d --name "$name" "$kit_ref" "${workspace_roots[@]}" ${kit_args[@]+"${kit_args[@]}"}
+                write_state "$name" "$desired_state"
+            fi
+            open_vscode "$name" "$workspace_file"
+            exit 0
+        fi
+        workspace="$(cd "$workspace" && pwd -P)"
+        # Running from the requested workspace mounts it on create; an existing
+        # sandbox keeps the workspace it was created with, so reconnect works
+        # from any directory (sbx rejects a new workspace path on attach).
         cd "$workspace"
         sbx run -d --name "$name" "$kit_ref" ${kit_args[@]+"${kit_args[@]}"}
+        if [ "$existed" = 0 ]; then
+            write_state "$name" "$(state_content folder "$workspace" "$workspace")"
+        fi
         folder="$(sandbox_folder "$name")"
         folder="${folder:-$fallback_folder}"
         open_vscode "$name" "$folder"
@@ -892,6 +1612,7 @@ case "$cmd" in
         ;;
     rm)
         sbx rm --force "$name"
+        rm -f -- "$(state_file "$name")"
         ;;
     ls)
         sbx ls

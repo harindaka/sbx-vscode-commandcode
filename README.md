@@ -309,6 +309,11 @@ vsccc ls                        # list sandboxes
 These wrap the matching `sbx` commands (`sbx stop`, `sbx run -d --name`, and
 `sbx rm --force`).
 
+`down` only pauses the sandbox: its workspace mounts stay part of the sandbox
+and are restored when `up` or `vsccc open` reattaches to it. A sandbox's mounts
+are fixed when it is created; changing them requires removing and recreating the
+sandbox.
+
 ## The `vsccc` helper
 
 `vsccc` is an optional convenience command with identical behavior on
@@ -335,7 +340,8 @@ Usage (the same on every platform):
 
 ```sh
 vsccc up [--api-key] [--docker-base] [--local-kit PATH] [NAME] [WORKSPACE]   # create/start and connect
-vsccc open [DIR]                              # open DIR in a sandbox named after it
+vsccc open [--name NAME] [DIR | FILE.code-workspace]
+                                              # open DIR or a VS Code workspace file
 vsccc down [NAME]                             # pause, keep state
 vsccc rm [NAME]                               # delete the sandbox
 vsccc ls                                      # list sandboxes
@@ -353,16 +359,38 @@ Engine base image. `--local-kit PATH` runs the kit from a local checkout instead
 of the registry. `--docker-base` and `--local-kit` are creation-time only: if the
 named sandbox already exists, `up` fails and asks you to remove it first.
 
+### VS Code workspace files
+
+`WORKSPACE` can be a `.code-workspace` file instead of a directory. `vsccc`
+reads its `folders` list (JSON with comments and trailing commas is accepted),
+resolves relative paths against the workspace file's directory, and mounts the
+workspace file's parent directory plus every folder outside it. Mounting the
+parent keeps the workspace file itself editable inside the sandbox, while
+relative folder paths resolve to the same absolute paths inside the sandbox.
+Nested paths are dropped so nothing is mounted twice.
+
+Sandboxes opened from a workspace file are named
+`vsccc-ws-<file>-<hash>`, with the hash derived from the workspace file's full
+path, so different workspace files — even with the same basename — can be open
+at the same time in separate sandboxes. Opening the same file again reuses its
+sandbox. If the workspace file's folders changed, so the mounted paths differ
+from the existing sandbox, `vsccc` recreates that sandbox automatically with
+the new mounts (and prints that it is doing so). A name collision with a
+sandbox created for another workspace file gets a numeric suffix (`-2`, `-3`,
+…). Passing `--name NAME` (or `vsccc up NAME FILE.code-workspace`) uses an
+explicit name; if that sandbox exists with different mounts, it is recreated
+too. This is necessary because `sbx` mounts are fixed at creation time.
+
 It needs `sbx` and the `code` CLI on `PATH` (see Prerequisites). On Windows that
 means the `code` CLI must resolve in PowerShell (the default install adds
 `bin\code.cmd` to `PATH`), and PowerShell 5.1 or later (`powershell` or `pwsh`;
 `install` uses whichever it finds, preferring `pwsh`).
 
-### File explorer "Open in VSCCC Sandbox"
+### File explorer menu entries
 
-`install` adds an **Open in VSCCC Sandbox** entry to the file manager's context
-menu, so you can right-click a folder and open it in a sandbox without a
-terminal:
+`install` adds an **Open in VSCCC Sandbox** entry for folders and an **Open with
+VSCCC** entry that appears only when a `.code-workspace` file is right-clicked,
+so you can open either in a sandbox without a terminal:
 
 ```sh
 vsccc install
@@ -390,29 +418,36 @@ edits your shell profile, and it leaves any existing file or symlink named
 It copies the helper to a per-user data directory, writes a launcher next to it,
 and registers the menu entry for the file managers it finds:
 
-| Platform | Where it appears |
-| --- | --- |
-| Linux | Nautilus/Nemo/Caja script, plus a Dolphin service menu |
-| macOS | Finder Quick Action (also in the Services menu) |
-| Windows | Explorer context menu on folders and folder backgrounds |
+| Platform | Folder entry | `.code-workspace` entry |
+| --- | --- | --- |
+| Linux | Nautilus/Nemo/Caja script, plus a Dolphin service menu | Dolphin service menu with a local `*.code-workspace` MIME type; Nautilus/Nemo/Caja Python menu-provider extension |
+| macOS | Finder Quick Action (also in the Services menu) | `~/Applications/VSCCC.app` registered for the `code-workspace` file type, shown under **Open With** |
+| Windows | Explorer context menu on folders and folder backgrounds | Explorer context menu on `.code-workspace` files |
 
-The entry runs the equivalent of `vsccc open <folder>`, which starts or
-reconnects to a sandbox named `vsccc-<folder>-<hash>`. The hash is derived from
-the full path, so two projects that share a basename (`~/work/app` and
-`~/play/app`) get separate sandboxes, and clicking the same folder again reopens
-the sandbox it created. Because the first `up` prompts for the Command Code API
-key, the entry launches the helper in a terminal (or a PowerShell window on
-Windows) so the prompt can be answered.
+The folder entry runs the equivalent of `vsccc open <folder>`, which starts or
+reconnects to a sandbox named `vsccc-<folder>-<hash>`. The `.code-workspace`
+entry runs `vsccc open <file>`. In both cases the hash is derived from the full
+path, so two projects or workspace files that share a basename get separate
+sandboxes, and clicking the same target again reopens the sandbox it created.
+Because the first `up` prompts for the Command Code API key, the entry launches
+the helper in a terminal (or a PowerShell window on Windows) so the prompt can
+be answered.
 
-Remove it again with:
+The Nautilus, Nemo, and Caja extensions require their Python file-manager
+bindings (`python3-nautilus`, `nemo-python`, `python3-caja`); `install` warns
+when a binding is not detected. The Dolphin MIME definition is written to
+`~/.local/share/mime/packages/vsccc-workspace.xml`.
+
+Remove the entries again with:
 
 ```sh
 vsccc uninstall
 ```
 
-That removes the menu entry, the installed copy, the `vsccc` command and, on
-Windows, the `Path` entry. Restart the file manager afterwards so it reloads its
-context-menu plugins.
+That removes the menu entries, the installed copy, the `vsccc` command, the
+Nautilus/Nemo/Caja extensions, the Dolphin MIME definition, the macOS `VSCCC`
+app and, on Windows, the `Path` entry and registry keys. Restart the file
+manager afterwards so it reloads its context-menu plugins.
 
 To update an existing install, run the [Quickstart](#quickstart) install command
 again — it overwrites the installed copy, refreshes the launcher, and rewrites
