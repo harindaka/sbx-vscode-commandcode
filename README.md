@@ -43,18 +43,16 @@ see [The `vsccc` helper](#the-vsccc-helper).
 
 ## Quickstart
 
-Install the `vsccc` helper straight from the latest release and run `up` from
-the project you want to open. The first run prompts for the Command Code API
-key, stores it, creates the sandbox, and connects VS Code Desktop to it:
+### Install the `vsccc` helper
+
+Install the `vsccc` helper straight from the latest release:
 
 ```sh
 curl -fsSL https://github.com/harindaka/sbx-vscode-commandcode/releases/latest/download/vsccc.sh | bash -s -- install
-vsccc up
 ```
 
 ```powershell
 & ([scriptblock]::Create($($t = (iwr 'https://github.com/harindaka/sbx-vscode-commandcode/releases/latest/download/vsccc.ps1' -UseBasicParsing).Content; if ($t -is [byte[]]) { [Text.Encoding]::UTF8.GetString($t) } else { $t }))) install
-vsccc up
 ```
 
 The PowerShell form needs the `[scriptblock]::Create` wrapper, which is what
@@ -64,6 +62,16 @@ PowerShell 5.1 `(iwr ...).Content` comes back as a `byte[]` rather than text;
 the inline `[Text.Encoding]::UTF8.GetString` branch decodes it before the
 scriptblock is created. PowerShell 7 returns a string and takes the `else`
 branch.
+
+### Spin up the sandbox
+
+Run `up` from the project you want to open. The first run prompts for the
+Command Code API key, stores it, creates the sandbox, and connects VS Code
+Desktop to it:
+
+```sh
+vsccc up
+```
 
 That is the whole flow. To do the same with plain `sbx` commands, or to run the
 kit from a local checkout, see [Create and start the sandbox](#create-and-start-the-sandbox)
