@@ -931,7 +931,7 @@ write_dolphin_workspace_menu() {
 [Desktop Entry]
 Type=Service
 Name=VSCCC
-MimeType=application/x-vscode-workspace;
+MimeType=application/x-vscode-workspace;application/x-code-workspace;
 Actions=open-with-vsccc;
 X-KDE-ServiceTypes=KonqPopupMenu/Plugin
 X-KDE-Priority=TopLevel
