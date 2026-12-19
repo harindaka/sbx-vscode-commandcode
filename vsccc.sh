@@ -733,14 +733,14 @@ EOF
     }
     local candidates=("${resolved[@]}" "$parent")
     local minimal=() c o keep dup m found
-    for c in "${candidates[@]}"; do
+    for c in ${candidates[@]+"${candidates[@]}"}; do
         dup=0
-        for m in "${minimal[@]}"; do
+        for m in ${minimal[@]+"${minimal[@]}"}; do
             if [ "$m" = "$c" ]; then dup=1; break; fi
         done
         [ "$dup" = 0 ] || continue
         keep=1
-        for o in "${candidates[@]}"; do
+        for o in ${candidates[@]+"${candidates[@]}"}; do
             if [ "$o" != "$c" ] && is_ancestor "$o" "$c"; then
                 keep=0
                 break
@@ -753,7 +753,7 @@ EOF
         return 1
     fi
     local primary=""
-    for m in "${minimal[@]}"; do
+    for m in ${minimal[@]+"${minimal[@]}"}; do
         if is_ancestor "$m" "${resolved[0]}"; then
             primary="$m"
             break
@@ -761,20 +761,20 @@ EOF
     done
     [ -n "$primary" ] || primary="${minimal[0]}"
     workspace_roots=("$primary")
-    for c in "${candidates[@]}"; do
+    for c in ${candidates[@]+"${candidates[@]}"}; do
         [ "$c" = "$primary" ] && continue
         found=0
-        for m in "${minimal[@]}"; do
+        for m in ${minimal[@]+"${minimal[@]}"}; do
             if [ "$m" = "$c" ]; then found=1; break; fi
         done
         [ "$found" = 1 ] || continue
         dup=0
-        for m in "${workspace_roots[@]}"; do
+        for m in ${workspace_roots[@]+"${workspace_roots[@]}"}; do
             if [ "$m" = "$c" ]; then dup=1; break; fi
         done
         [ "$dup" = 0 ] && workspace_roots+=("$c")
     done
-    for m in "${workspace_roots[@]}"; do
+    for m in ${workspace_roots[@]+"${workspace_roots[@]}"}; do
         if [ "$m" = "/" ]; then
             echo "vsccc: refusing to mount the filesystem root for $workspace_file" >&2
             return 1
