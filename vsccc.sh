@@ -2,9 +2,9 @@
 # Start, stop, or remove a sandbox from this kit for the current directory.
 #
 # Usage:
-#   vsccc up [--api-key] [--docker-base] [--local-kit PATH] [NAME] [WORKSPACE]
-#   vsccc open [--name NAME] [DIR | FILE.code-workspace]
-#                                       # open DIR or a VS Code workspace file in a sandbox
+#   vsccc up [--api-key] [--docker-base] [--local-kit PATH] [--name NAME]
+#            [DIR | FILE.code-workspace]
+#                                       # create/start and open DIR or a workspace file
 #   vsccc down [NAME]
 #   vsccc rm [NAME]
 #   vsccc ls
@@ -13,21 +13,23 @@
 #
 # 'up' is idempotent: one launch creates the sandbox or attaches to it (and
 # starts it if it is stopped), then connects VS Code Desktop with the sandbox's
-# workspace open. 'up' also allows the kit's registry publisher in sbx: when
-# kit.allowedSources does not cover it, the publisher prefix (for this kit,
-# ghcr.io/harindaka/) is added without touching the other entries. Before
-# connecting it runs 'sbx setup ssh', which writes the Host *.sbx entry Remote -
-# SSH resolves the sandbox through; that entry is a prerequisite, not a manual
-# one-time step.
+# workspace open. The target defaults to the current directory; the sandbox name
+# is derived from the target path unless --name NAME is given. 'up' also allows
+# the kit's publisher in sbx: when kit.allowedSources does not cover it, the
+# publisher prefix (for this kit, ghcr.io/harindaka/) is added without touching
+# the other entries. Before connecting it runs 'sbx setup ssh', which writes the
+# Host *.sbx entry Remote - SSH resolves the sandbox through; that entry is a
+# prerequisite, not a manual one-time step.
 #
-# WORKSPACE may also be a .code-workspace file. Its folders are resolved
+# The target may also be a .code-workspace file. Its folders are resolved
 # relative to the file, and the file's parent directory is mounted read-write
 # alongside every resolved folder outside it, so the workspace file is editable
-# and relative folder paths work. Sandboxes created for a workspace file are
-# named after its path and reused when opened again; if the mount set changed,
-# the sandbox is recreated with the new mounts.
+# and relative folder paths work. Sandboxes created for a directory or workspace
+# file are named after its path and reused when opened again; if the workspace
+# file's mount set changed, the sandbox is recreated with the new mounts.
 #
-# Defaults: NAME=vsccc-sbx, WORKSPACE=$PWD,
+# Defaults: TARGET=$PWD and NAME is derived from the target for 'up';
+#           NAME=vsccc-sbx for 'down' and 'rm';
 #           KIT=ghcr.io/harindaka/sbx-vscode-commandcode:0.2.9
 # Pass --local-kit PATH to run the kit from a local checkout instead of the
 # registry. Pass --docker-base to 'up' to create the sandbox on the shell-docker
@@ -100,12 +102,12 @@ while [ "$#" -gt 0 ]; do
 done
 
 cmd="${positional[0]:-}"
-name="${positional[1]:-$default_name}"
-workspace="${positional[2]:-$PWD}"
+name="$default_name"
+workspace="$PWD"
 
 if [ "$name_flag_set" = 1 ]; then
-    if [ "$cmd" != open ]; then
-        echo "vsccc: --name is only valid with 'open'" >&2
+    if [ "$cmd" != up ]; then
+        echo "vsccc: --name is only valid with 'up'" >&2
         exit 2
     fi
     if [ -z "$name_flag" ]; then
@@ -802,7 +804,7 @@ case "$(printf '%s' "$target" | tr '[:upper:]' '[:lower:]')" in
     *) [ -d "$target" ] || target="$(dirname -- "$target")" ;;
 esac
 
-cmd="$(printf '%q ' "$here/vsccc.sh" open "$target")"
+cmd="$(printf '%q ' "$here/vsccc.sh" up "$target")"
 osascript - "$cmd" <<'APPLESCRIPT'
 on run argv
     tell application "Terminal"
@@ -828,7 +830,7 @@ case "$(printf '%s' "$target" | tr '[:upper:]' '[:lower:]')" in
     *) [ -d "$target" ] || target="$(dirname -- "$target")" ;;
 esac
 
-cmd="$(printf '%q ' "$here/vsccc.sh" open "$target")"
+cmd="$(printf '%q ' "$here/vsccc.sh" up "$target")"
 
 term=""
 for candidate in ${TERMINAL:-} x-terminal-emulator gnome-terminal kgx konsole \
@@ -842,7 +844,7 @@ done
 
 if [ -z "$term" ]; then
     if command -v notify-send >/dev/null 2>&1; then
-        notify-send "VSCCC" "No terminal emulator found; run '$here/vsccc.sh open $target' in a terminal."
+        notify-send "VSCCC" "No terminal emulator found; run '$here/vsccc.sh up $target' in a terminal."
     fi
     exit 1
 fi
@@ -1425,9 +1427,9 @@ uninstall_menu() {
     echo "vsccc: restart the file manager to drop the menu entry" >&2
 }
 
-# 'open' behaves like 'up NAME WORKSPACE', with NAME derived from the target
-# directory or .code-workspace file unless --name is given.
-if [ "$cmd" = open ]; then
+# 'up' opens DIR or a .code-workspace file (default: the current directory).
+# The sandbox name is derived from the target path unless --name is given.
+if [ "$cmd" = up ]; then
     target="${positional[1]:-$PWD}"
     if [ -d "$target" ]; then
         workspace="$(cd -- "$target" 2>/dev/null && pwd -P)" || {
@@ -1442,7 +1444,6 @@ if [ "$cmd" = open ]; then
                 exit 2
             }
         fi
-        cmd=up
     elif is_workspace_file "$target"; then
         if ! load_workspace_file "$target"; then
             exit 2
@@ -1455,21 +1456,10 @@ if [ "$cmd" = open ]; then
             name="$(workspace_sandbox_name "$workspace_file")"
             name_explicit=0
         fi
-        cmd=up
     else
         echo "vsccc: not a directory or .code-workspace file: $target" >&2
         exit 2
     fi
-fi
-
-# 'up NAME FILE.code-workspace' uses the same workspace-file mode. NAME is
-# explicit here because it was supplied as the positional argument.
-if [ "$cmd" = up ] && is_workspace_file "$workspace"; then
-    if ! load_workspace_file "$workspace"; then
-        exit 2
-    fi
-    workspace_mode=1
-    name_explicit=1
 fi
 
 case "$cmd" in

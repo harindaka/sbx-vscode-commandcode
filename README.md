@@ -133,31 +133,34 @@ workspace in one step. It is idempotent, so running it again just reconnects:
 vsccc up
 ```
 
-That runs the equivalent of:
+The target defaults to the current directory, and the sandbox name is derived
+from its path (`vsccc-dir-sbx-<folder>-<hash>`). With an explicit name
+(`--name my-sandbox`), `up` runs the equivalent of:
 
 ```sh
-sbx run -d --name vsccc-sbx ghcr.io/harindaka/sbx-vscode-commandcode:0.2.9
-code --disable-workspace-trust --remote "ssh-remote+vsccc-sbx.sbx" /home/you/src/my-project
+sbx run -d --name my-sandbox ghcr.io/harindaka/sbx-vscode-commandcode:0.2.9
+code --disable-workspace-trust --remote "ssh-remote+my-sandbox.sbx" /home/you/src/my-project
 ```
 
 The folder is the host path mounted into the sandbox, so VS Code opens the real
 project location rather than the `/home/agent/workspace` alias.
 
-Pass a sandbox name to create or reconnect to a different one, and optionally a
-workspace path as the second argument (it defaults to the current directory):
+Pass `--name` to create or reconnect to a differently named sandbox, and
+optionally a directory or `.code-workspace` path as the positional argument (it
+defaults to the current directory):
 
 ```sh
-vsccc up my-sandbox /path/to/project
+vsccc up --name my-sandbox /path/to/project
 ```
 
-The workspace path only applies when the sandbox is created: `up` runs from that
+The target only applies when the sandbox is created: `up` runs from that
 directory, so a new sandbox mounts it. Reconnecting to an existing sandbox keeps
 the workspace it was created with, and it works from any directory.
 
-Manual alternative: **Remote-SSH: Connect to Host...** →
-`vsccc-sbx.sbx`, then **File > Open Folder** → the host path from the
-`WORKSPACE` column of `sbx ls` (or `/home/agent/workspace`, which the kit links
-to it).
+Manual alternative: **Remote-SSH: Connect to Host...** → the sandbox name from
+`sbx ls` with `.sbx` appended, then **File > Open Folder** → the host path from
+the `WORKSPACE` column of `sbx ls` (or `/home/agent/workspace`, which the kit
+links to it).
 
 The first connection downloads the VS Code Server into the sandbox. The kit's
 network allow list covers the download and the Marketplace.
@@ -173,7 +176,7 @@ it opens and skips the prompt.
 Opening the sandbox by hand still prompts once. To do the same manually:
 
 ```sh
-code --disable-workspace-trust --remote "ssh-remote+vsccc-sbx.sbx" \
+code --disable-workspace-trust --remote "ssh-remote+my-sandbox.sbx" \
   /home/you/src/my-project
 ```
 
@@ -289,7 +292,7 @@ sandboxes created from this kit.
 Settings live in the sandbox's home directory, not the mounted workspace, so the
 seed never touches your project's `.commandcode/settings.json`. If you change the
 mode in the extension, the change persists across stops and restarts; to reseed
-it, recreate the sandbox (`vsccc rm` then `vsccc up`).
+it, recreate the sandbox (`vsccc rm NAME` then `vsccc up`).
 
 To turn it on for a sandbox created before this file existed, run:
 
@@ -308,17 +311,18 @@ Then reopen the chat (or **Developer: Reload Window**).
 ## Lifecycle
 
 ```sh
-vsccc down vsccc-sbx   # pause, keep installed tools and state
-vsccc up vsccc-sbx     # start it again and reconnect VS Code
-vsccc rm vsccc-sbx     # delete the sandbox and everything in it
-vsccc ls                        # list sandboxes
+vsccc down my-sandbox        # pause, keep installed tools and state
+vsccc up --name my-sandbox   # start it again and reconnect VS Code
+vsccc rm my-sandbox          # delete the sandbox and everything in it
+vsccc ls                     # list sandboxes
 ```
 
 These wrap the matching `sbx` commands (`sbx stop`, `sbx run -d --name`, and
-`sbx rm --force`).
+`sbx rm --force`). For a sandbox created without `--name`, pass the derived name
+shown by `vsccc ls` to `down` and `rm`.
 
 `down` only pauses the sandbox: its workspace mounts stay part of the sandbox
-and are restored when `up` or `vsccc open` reattaches to it. A sandbox's mounts
+and are restored when `up` reattaches to it. A sandbox's mounts
 are fixed when it is created; changing them requires removing and recreating the
 sandbox.
 
@@ -347,9 +351,8 @@ vsccc up
 Usage (the same on every platform):
 
 ```sh
-vsccc up [--api-key] [--docker-base] [--local-kit PATH] [NAME] [WORKSPACE]   # create/start and connect
-vsccc open [--name NAME] [DIR | FILE.code-workspace]
-                                              # open DIR or a VS Code workspace file
+vsccc up [--api-key] [--docker-base] [--local-kit PATH] [--name NAME]
+         [DIR | FILE.code-workspace]          # create/start and connect
 vsccc down [NAME]                             # pause, keep state
 vsccc rm [NAME]                               # delete the sandbox
 vsccc ls                                      # list sandboxes
@@ -357,11 +360,12 @@ vsccc install                                 # add "Open in VSCCC Sandbox" to t
 vsccc uninstall                               # remove it again
 ```
 
-Defaults: `NAME=vsccc-sbx`, `WORKSPACE=$PWD`, and the kit reference
-matching this release. `up` prompts for the Command Code API key the first time
-and reuses it after; pass `--api-key` to supply a new key (on an existing sandbox
-it rotates the key instead of recreating); see [API key](#api-key) and
-[Rotating the key](#rotating-the-key).
+Defaults: `up` opens `$PWD` and derives the sandbox name from the target path
+when `--name` is omitted; `down` and `rm` use `vsccc-sbx` when `NAME` is
+omitted; and the kit reference matches this release. `up` prompts for the
+Command Code API key the first time and reuses it after; pass `--api-key` to
+supply a new key (on an existing sandbox it rotates the key instead of
+recreating); see [API key](#api-key) and [Rotating the key](#rotating-the-key).
 `--docker-base` creates the sandbox on the isolated Docker
 Engine base image. `--local-kit PATH` runs the kit from a local checkout instead
 of the registry. `--docker-base` and `--local-kit` are creation-time only: if the
@@ -369,7 +373,7 @@ named sandbox already exists, `up` fails and asks you to remove it first.
 
 ### VS Code workspace files
 
-`WORKSPACE` can be a `.code-workspace` file instead of a directory. `vsccc`
+The `up` target can be a `.code-workspace` file instead of a directory. `vsccc`
 reads its `folders` list (JSON with comments and trailing commas is accepted),
 resolves relative paths against the workspace file's directory, and mounts the
 workspace file's parent directory plus every folder outside it. Mounting the
@@ -385,9 +389,9 @@ sandbox. If the workspace file's folders changed, so the mounted paths differ
 from the existing sandbox, `vsccc` recreates that sandbox automatically with
 the new mounts (and prints that it is doing so). A name collision with a
 sandbox created for another workspace file gets a numeric suffix (`-2`, `-3`,
-…). Passing `--name NAME` (or `vsccc up NAME FILE.code-workspace`) uses an
-explicit name; if that sandbox exists with different mounts, it is recreated
-too. This is necessary because `sbx` mounts are fixed at creation time.
+…). Passing `--name NAME` uses an explicit name; if that sandbox exists with
+different mounts, it is recreated too. This is necessary because `sbx` mounts
+are fixed at creation time.
 
 It needs `sbx` and the `code` CLI on `PATH` (see Prerequisites). On Windows that
 means the `code` CLI must resolve in PowerShell (the default install adds
@@ -432,11 +436,12 @@ and registers the menu entry for the file managers it finds:
 | macOS | Finder Quick Action (also in the Services menu) | `~/Applications/VSCCC.app` registered for the `code-workspace` file type, shown under **Open With** |
 | Windows | Explorer context menu on folders and folder backgrounds | Explorer context menu on `.code-workspace` files |
 
-The folder entry runs the equivalent of `vsccc open <folder>`, which starts or
-reconnects to a sandbox named `vsccc-dir-sbx-<folder>-<hash>`. The `.code-workspace`
-entry runs `vsccc open <file>`. In both cases the hash is derived from the full
-path, so two projects or workspace files that share a basename get separate
-sandboxes, and clicking the same target again reopens the sandbox it created.
+The folder entry runs the equivalent of `vsccc up <folder>`, which starts or
+reconnects to a sandbox named `vsccc-dir-sbx-<folder>-<hash>`. The
+`.code-workspace` entry runs `vsccc up <file>`. In both cases the hash is derived
+from the full path, so two projects or workspace files that share a basename get
+separate sandboxes, and clicking the same target again reopens the sandbox it
+created.
 Because the first `up` prompts for the Command Code API key, the entry launches
 the helper in a terminal (or a PowerShell window on Windows) so the prompt can
 be answered.
@@ -521,7 +526,7 @@ sandbox creation instead of being pinned.
 checkout instead:
 
 ```sh
-vsccc up --local-kit "$PWD" my-sandbox
+vsccc up --local-kit "$PWD" --name my-sandbox
 ```
 
 ## Notes

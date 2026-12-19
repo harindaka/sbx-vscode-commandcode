@@ -2,9 +2,9 @@
 # Start, stop, or remove a sandbox from this kit for the current directory.
 #
 # Usage:
-#   vsccc up [--api-key] [--docker-base] [--local-kit PATH] [NAME] [WORKSPACE]
-#   vsccc open [--name NAME] [DIR | FILE.code-workspace]
-#                                       # open DIR or a VS Code workspace file in a sandbox
+#   vsccc up [--api-key] [--docker-base] [--local-kit PATH] [--name NAME]
+#            [DIR | FILE.code-workspace]
+#                                       # create/start and open DIR or a workspace file
 #   vsccc down [NAME]
 #   vsccc rm [NAME]
 #   vsccc ls
@@ -13,21 +13,23 @@
 #
 # 'up' is idempotent: one launch creates the sandbox or attaches to it (and
 # starts it if it is stopped), then connects VS Code Desktop with the sandbox's
-# workspace open. 'up' also allows the kit's registry publisher in sbx: when
-# kit.allowedSources does not cover it, the publisher prefix (for this kit,
-# ghcr.io/harindaka/) is added without touching the other entries. Before
-# connecting it runs 'sbx setup ssh', which writes the Host *.sbx entry Remote -
-# SSH resolves the sandbox through; that entry is a prerequisite, not a manual
-# one-time step.
+# workspace open. The target defaults to the current directory; the sandbox name
+# is derived from the target path unless --name NAME is given. 'up' also allows
+# the kit's publisher in sbx: when kit.allowedSources does not cover it, the
+# publisher prefix (for this kit, ghcr.io/harindaka/) is added without touching
+# the other entries. Before connecting it runs 'sbx setup ssh', which writes the
+# Host *.sbx entry Remote - SSH resolves the sandbox through; that entry is a
+# prerequisite, not a manual one-time step.
 #
-# WORKSPACE may also be a .code-workspace file. Its folders are resolved
+# The target may also be a .code-workspace file. Its folders are resolved
 # relative to the file, and the file's parent directory is mounted read-write
 # alongside every resolved folder outside it, so the workspace file is editable
-# and relative folder paths work. Sandboxes created for a workspace file are
-# named after its path and reused when opened again; if the mount set changed,
-# the sandbox is recreated with the new mounts.
+# and relative folder paths work. Sandboxes created for a directory or workspace
+# file are named after its path and reused when opened again; if the workspace
+# file's mount set changed, the sandbox is recreated with the new mounts.
 #
-# Defaults: NAME=vsccc-sbx, WORKSPACE=$PWD,
+# Defaults: TARGET=$PWD and NAME is derived from the target for 'up';
+#           NAME=vsccc-sbx for 'down' and 'rm';
 #           KIT=ghcr.io/harindaka/sbx-vscode-commandcode:0.2.9
 # Pass --local-kit PATH to run the kit from a local checkout instead of the
 # registry. Pass --docker-base to 'up' to create the sandbox on the shell-docker
@@ -123,12 +125,12 @@ for ($i = 0; $i -lt $args.Count; $i++) {
 }
 
 $cmd = if ($positional.Count -ge 1) { $positional[0] } else { '' }
-$name = if ($positional.Count -ge 2) { $positional[1] } else { $defaultName }
-$workspace = if ($positional.Count -ge 3) { $positional[2] } else { (Get-Location).Path }
+$name = $defaultName
+$workspace = (Get-Location).Path
 
 if ($nameFlagSet) {
-    if ($cmd -ne 'open') {
-        Write-Err "vsccc: --name is only valid with 'open'"
+    if ($cmd -ne 'up') {
+        Write-Err "vsccc: --name is only valid with 'up'"
         exit 2
     }
     if (-not $nameFlag) {
@@ -686,7 +688,7 @@ if (-not (Test-Path -LiteralPath $Target -PathType Container) -and -not $isWorks
 }
 $workdir = if (Test-Path -LiteralPath $Target -PathType Container) { $Target } else { Split-Path -Parent $Target }
 $helper = Join-Path $here 'vsccc.ps1'
-$cmdline = '-NoProfile -ExecutionPolicy Bypass -File "{0}" open "{1}"' -f $helper, $Target
+$cmdline = '-NoProfile -ExecutionPolicy Bypass -File "{0}" up "{1}"' -f $helper, $Target
 Start-Process -FilePath '%PWSH%' -ArgumentList $cmdline -WorkingDirectory $workdir
 '@
     $body = $body -replace '%PWSH%', (Get-PowerShellExe)
@@ -879,9 +881,9 @@ function Show-Usage {
     exit 2
 }
 
-# 'open' behaves like 'up NAME WORKSPACE', with NAME derived from the target
-# directory or .code-workspace file unless --name is given.
-if ($cmd -eq 'open') {
+# 'up' opens DIR or a .code-workspace file (default: the current directory).
+# The sandbox name is derived from the target path unless --name is given.
+if ($cmd -eq 'up') {
     $target = if ($positional.Count -ge 2) { $positional[1] } else { (Get-Location).Path }
     if (Test-Path -LiteralPath $target -PathType Container) {
         $workspace = (Resolve-Path -LiteralPath $target).Path
@@ -890,7 +892,6 @@ if ($cmd -eq 'open') {
         } else {
             $name = Get-SandboxName $workspace
         }
-        $cmd = 'up'
     } elseif (Test-IsWorkspaceFile $target) {
         $plan = Get-WorkspaceMountPlan $target
         $workspaceFile = $plan.WorkspaceFile
@@ -903,21 +904,10 @@ if ($cmd -eq 'open') {
             $name = Get-WorkspaceSandboxName $workspaceFile
             $nameExplicit = $false
         }
-        $cmd = 'up'
     } else {
         Write-Err "vsccc: not a directory or .code-workspace file: $target"
         exit 2
     }
-}
-
-# 'up NAME FILE.code-workspace' uses the same workspace-file mode. NAME is
-# explicit here because it was supplied as the positional argument.
-if ($cmd -eq 'up' -and (Test-IsWorkspaceFile $workspace)) {
-    $plan = Get-WorkspaceMountPlan $workspace
-    $workspaceFile = $plan.WorkspaceFile
-    $workspaceRoots = @($plan.Roots)
-    $workspaceMode = $true
-    $nameExplicit = $true
 }
 
 if ($cmd -in @('up', 'down', 'rm', 'ls')) {
